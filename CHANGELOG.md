@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.17
+
 - Added machine-readable Stable, Beta, Experimental, and Internal API tiers
   with lazy stability queries for all top-level public names.
 - Added `ModelBundle` for validated preprocessing, prediction, safe versioned
