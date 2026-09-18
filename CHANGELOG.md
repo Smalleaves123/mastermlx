@@ -4,6 +4,8 @@
 
 - Added a fixed-workload estimation benchmark for Kalman, EKF, and particle
   filters, alongside benchmark contract coverage for estimation and planning.
+- Reduced RRT* distance-search overhead with squared-distance comparisons and
+  reduced particle-filter prediction overhead by batching finite-value checks.
 
 ## 0.1.17
 

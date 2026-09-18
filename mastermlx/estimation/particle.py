@@ -86,9 +86,9 @@ class ParticleFilter:
                 ).reshape(-1)
             if next_state.size != self.state_dim_:
                 raise ValueError("transition and noise must preserve the particle state dimension")
-            if np.any(~np.isfinite(next_state)):
-                raise ValueError("predicted particles must contain only finite values")
             updated[index] = next_state
+        if np.any(~np.isfinite(updated)):
+            raise ValueError("predicted particles must contain only finite values")
         self.particles_ = updated
         return self.particles_
 

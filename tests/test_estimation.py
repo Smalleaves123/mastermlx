@@ -277,6 +277,13 @@ def test_particle_filter_predict_validates_callback_state_dimension():
         pf.predict()
 
 
+def test_particle_filter_predict_rejects_non_finite_batch_results():
+    pf = ParticleFilter([[0.0], [1.0]], transition=lambda particle, control: [np.inf])
+
+    with pytest.raises(ValueError, match="predicted particles must contain only finite values"):
+        pf.predict()
+
+
 @pytest.mark.parametrize("value", [np.nan, np.inf, [0.5]])
 def test_particle_filter_update_validates_likelihood_output(value):
     pf = ParticleFilter([[0.0], [1.0]], likelihood=lambda particle, measurement: value)

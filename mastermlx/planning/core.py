@@ -247,26 +247,30 @@ def rrt_star(
     with _EdgeQueryPool(hit, collision_step, edge_free=edge_free, workers=workers) as queries:
         for _ in range(max_iter):
             sample = goal if rng.random() < goal_rate else rng.uniform(bounds[:, 0], bounds[:, 1])
-            distances = np.linalg.norm(nodes[:node_count] - sample, axis=1)
-            nearest_index = int(np.argmin(distances))
+            deltas = nodes[:node_count] - sample
+            distance_squares = np.sum(deltas * deltas, axis=1)
+            nearest_index = int(np.argmin(distance_squares))
             nearest = nodes[nearest_index]
             delta = sample - nearest
-            length = float(np.linalg.norm(delta))
+            length = math.sqrt(float(np.dot(delta, delta)))
             if length == 0.0:
                 continue
             new = nearest + delta * min(step, length) / length
             if not _free(new, hit) or not queries.check([(nearest, new)])[0]:
                 continue
 
-            new_distances = np.linalg.norm(nodes[:node_count] - new, axis=1)
-            near_indices = np.flatnonzero(new_distances <= search_radius)
+            new_deltas = nodes[:node_count] - new
+            new_distance_squares = np.sum(new_deltas * new_deltas, axis=1)
+            near_indices = np.flatnonzero(new_distance_squares <= search_radius * search_radius)
             parent = nearest_index
-            parent_cost = costs[nearest_index] + float(np.linalg.norm(new - nearest))
+            parent_cost = costs[nearest_index] + math.sqrt(
+                float(new_distance_squares[nearest_index])
+            )
             parent_candidates = []
             for index in near_indices:
                 index = int(index)
                 candidate = nodes[index]
-                edge_cost = float(new_distances[index])
+                edge_cost = math.sqrt(float(new_distance_squares[index]))
                 cost = costs[index] + edge_cost
                 if cost < parent_cost:
                     parent_candidates.append((index, cost, candidate))
@@ -291,7 +295,7 @@ def rrt_star(
                 index = int(index)
                 if index == parent:
                     continue
-                edge_cost = float(new_distances[index])
+                edge_cost = math.sqrt(float(new_distance_squares[index]))
                 rewired_cost = parent_cost + edge_cost
                 if rewired_cost + 1e-12 < costs[index]:
                     rewire_candidates.append((index, rewired_cost, nodes[index]))
@@ -303,7 +307,8 @@ def rrt_star(
             if best_goal is not None:
                 best_cost = costs[best_goal]
 
-            distance_to_goal = float(np.linalg.norm(new - goal))
+            goal_delta = new - goal
+            distance_to_goal = math.sqrt(float(np.dot(goal_delta, goal_delta)))
             total_goal_cost = parent_cost + distance_to_goal
             if (
                 distance_to_goal <= goal_tolerance
