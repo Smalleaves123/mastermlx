@@ -14,11 +14,16 @@ from benchmarks.bench_backend_matrix import (
     run_backend_matrix,
 )
 from mastermlx import get_backend
+import numpy as np
 import pytest
 
 from benchmarks.bench_planning import (
     BENCHMARK_SCHEMA as PLANNING_BENCHMARK_SCHEMA,
     run_planning_benchmark,
+)
+from benchmarks.bench_estimation import (
+    BENCHMARK_SCHEMA as ESTIMATION_BENCHMARK_SCHEMA,
+    run_estimation_benchmark,
 )
 
 
@@ -189,3 +194,33 @@ def test_planning_benchmark_has_fixed_workload_and_paths():
     assert record["results"]["rrt_star_seconds"] >= 0.0
     assert record["results"]["rrt_path_points"] >= 2
     assert record["results"]["rrt_star_path_points"] >= 2
+
+
+def test_estimation_benchmark_has_fixed_workload_and_finite_results():
+    record = run_estimation_benchmark(seed=7, runs=1)
+
+    assert record["schema"] == ESTIMATION_BENCHMARK_SCHEMA
+    assert record["seed"] == 7
+    assert record["runs"] == 1
+    assert record["workload"] == {
+        "steps": 64,
+        "kalman_states": 8,
+        "kalman_measurements": 4,
+        "ekf_states": 4,
+        "ekf_measurements": 2,
+        "particle_count": 2048,
+        "particle_states": 4,
+    }
+    for key in (
+        "kalman_seconds",
+        "kalman_seconds_per_step",
+        "ekf_seconds",
+        "ekf_seconds_per_step",
+        "particle_seconds",
+        "particle_seconds_per_step",
+    ):
+        assert record["results"][key] >= 0.0
+    assert np.isfinite(record["results"]["particle_ess"])
+
+    with pytest.raises(ValueError, match="runs must be at least 1"):
+        run_estimation_benchmark(runs=0)

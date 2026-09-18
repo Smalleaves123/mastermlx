@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added a fixed-workload estimation benchmark for Kalman, EKF, and particle
+  filters, alongside benchmark contract coverage for estimation and planning.
+
 ## 0.1.17
 
 - Added machine-readable Stable, Beta, Experimental, and Internal API tiers
