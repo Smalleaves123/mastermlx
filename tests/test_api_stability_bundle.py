@@ -7,7 +7,14 @@ import numpy as np
 import pytest
 
 import mastermlx
-from mastermlx.api import STABILITY_LEVELS, api_stability_report, get_api_stability
+from mastermlx.api import (
+    PACKAGE_STABILITY,
+    STABILITY_LEVELS,
+    STABILITY_OVERRIDES,
+    _PACKAGE_EXPORTS,
+    api_stability_report,
+    get_api_stability,
+)
 from mastermlx.data import DataContract
 from mastermlx.linear_models import LogisticRegression
 
@@ -34,6 +41,21 @@ def test_every_top_level_api_has_a_stability_tier():
     assert get_api_stability("robotics._private") == "internal"
     with pytest.raises(KeyError, match="unknown public API"):
         get_api_stability("DoesNotExist")
+
+
+def test_package_exports_follow_defaults_and_explicit_overrides():
+    for package, symbols in _PACKAGE_EXPORTS.items():
+        default = PACKAGE_STABILITY[package]
+        for symbol in symbols:
+            qualified = f"{package}.{symbol}"
+            expected = STABILITY_OVERRIDES.get(
+                qualified,
+                STABILITY_OVERRIDES.get(f"mastermlx.{symbol}", default),
+            )
+            assert get_api_stability(qualified) == expected
+
+    for name, expected in STABILITY_OVERRIDES.items():
+        assert get_api_stability(name) == expected
 
 
 def test_api_stability_queries_keep_domain_packages_lazy():
