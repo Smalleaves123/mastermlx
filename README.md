@@ -25,6 +25,7 @@ It gives you a broad set of classic ML algorithms, math utilities, and optional 
 - Planar workcell workflow with configurable joint limits, Cartesian task interpolation, pick-and-place cycles with gripper events, clearance-aware paths, constrained retiming, kinematic diagnostics, virtual tracking, and CSV/JSON exports
 - Control foundations for PID, LQR, MPC, and iLQR optimization control
 - Optional C++/Cython acceleration for control, robotics, estimation, distance, kernels, particle filters, and time-series hot paths
+- Particle filters support optional batch transition and likelihood callbacks for large particle sets
 
 ## Install
 

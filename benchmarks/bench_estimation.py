@@ -126,18 +126,18 @@ def _particle_workload(rng, steps):
     measurements = rng.normal(0.0, 0.2, size=(steps, DEFAULT_PARTICLE_STATES))
     particles = rng.normal(0.0, 0.3, size=(DEFAULT_PARTICLES, DEFAULT_PARTICLE_STATES))
 
-    def transition(state, control):
-        return state + control + 0.01 * np.tanh(state)
+    def transition_batch(states, control):
+        return states + control + 0.01 * np.tanh(states)
 
-    def likelihood(state, measurement):
-        error = state - measurement
-        return float(np.exp(-0.5 * np.dot(error, error) / 0.25))
+    def likelihood_batch(states, measurement):
+        error = states - measurement
+        return np.exp(-0.5 * np.sum(error * error, axis=1) / 0.25)
 
     return {
         "particles": particles,
         "measurements": measurements,
-        "transition": transition,
-        "likelihood": likelihood,
+        "transition_batch": transition_batch,
+        "likelihood_batch": likelihood_batch,
         "control": np.array([0.005, -0.003, 0.002, -0.001]),
     }
 
@@ -145,15 +145,17 @@ def _particle_workload(rng, steps):
 def _run_particle_filter(workload, seed):
     estimator = ParticleFilter(
         workload["particles"].copy(),
-        transition=workload["transition"],
-        likelihood=workload["likelihood"],
+        transition_batch=workload["transition_batch"],
+        likelihood_batch=workload["likelihood_batch"],
         rng=np.random.default_rng(seed),
     )
     for measurement in workload["measurements"]:
         estimator.step(
             measurement,
             control=workload["control"],
-            noise=lambda random: random.normal(0.0, 0.01, size=DEFAULT_PARTICLE_STATES),
+            noise=lambda random: random.normal(
+                0.0, 0.01, size=(DEFAULT_PARTICLES, DEFAULT_PARTICLE_STATES)
+            ),
             resample_threshold=DEFAULT_PARTICLES * 0.5,
         )
     return estimator.estimate, estimator.ess

@@ -251,6 +251,58 @@ def test_particle_filter_update_accumulates_sequential_evidence(backend):
     assert np.allclose(second, [16.0 / 17.0, 1.0 / 17.0])
 
 
+def test_particle_filter_batch_callbacks_match_scalar_callbacks():
+    particles = np.array([[0.0, 1.0], [1.0, -1.0], [2.0, 0.5]])
+    control = np.array([0.1, -0.2])
+    measurement = np.array([0.5, 0.25])
+
+    def transition(state, value):
+        return state + value + 0.05 * np.tanh(state)
+
+    def likelihood(state, value):
+        error = state - value
+        return np.exp(-0.5 * np.dot(error, error))
+
+    scalar = ParticleFilter(
+        particles,
+        transition=transition,
+        likelihood=likelihood,
+        weights=[0.2, 0.3, 0.5],
+    )
+    batch = ParticleFilter(
+        particles,
+        transition_batch=lambda states, value: states + value + 0.05 * np.tanh(states),
+        likelihood_batch=lambda states, value: np.exp(
+            -0.5 * np.sum((states - value) ** 2, axis=1)
+        ),
+        weights=[0.2, 0.3, 0.5],
+    )
+
+    assert np.allclose(batch.predict(control), scalar.predict(control))
+    assert np.allclose(batch.update(measurement), scalar.update(measurement))
+    assert np.allclose(batch.estimate, scalar.estimate)
+
+
+def test_particle_filter_batch_callbacks_validate_shapes_and_noise():
+    pf = ParticleFilter(
+        [[0.0, 1.0], [1.0, -1.0]],
+        transition_batch=lambda states, control: states[:, :1],
+        likelihood_batch=lambda states, measurement: [1.0, 1.0],
+    )
+    with pytest.raises(ValueError, match="transition_batch must return shape"):
+        pf.predict()
+
+    pf = ParticleFilter(
+        [[0.0, 1.0], [1.0, -1.0]],
+        transition_batch=lambda states, control: states,
+        likelihood_batch=lambda states, measurement: [1.0],
+    )
+    with pytest.raises(ValueError, match="noise must return shape"):
+        pf.predict(noise=lambda rng: [0.0])
+    with pytest.raises(ValueError, match="likelihood_batch must return one scalar"):
+        pf.update(0.0)
+
+
 @pytest.mark.parametrize(
     "particles, match",
     [

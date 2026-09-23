@@ -6,6 +6,8 @@
   filters, alongside benchmark contract coverage for estimation and planning.
 - Reduced RRT* distance-search overhead with squared-distance comparisons and
   reduced particle-filter prediction overhead by batching finite-value checks.
+- Added optional batch transition and likelihood callbacks to `ParticleFilter`,
+  with scalar callback fallbacks and strict shape validation.
 
 ## 0.1.17
 
