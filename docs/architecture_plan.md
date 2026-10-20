@@ -17,8 +17,8 @@ This document captures the design ideas that differentiate `mastermlx` from a ba
 
 - default backend: `auto` (uses compiled kernels when available)
 - explicit compatibility backend: `numpy`
-- explicit compiled preference: `cython`
-- runtime switch via `mastermlx.set_backend("numpy" | "cython" | "auto")`
+- explicit compiled preference: `cython` or `cpp`
+- runtime switch via `mastermlx.set_backend("numpy" | "cython" | "cpp" | "auto")`
 
 This is meant to show engineering thinking beyond algorithm reproduction.
 

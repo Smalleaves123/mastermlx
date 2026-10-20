@@ -19,7 +19,7 @@ _CPP_QP_MAX_SIZE = 128
 def _load_cpp_control(backend=None):
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.control._control_cpp")

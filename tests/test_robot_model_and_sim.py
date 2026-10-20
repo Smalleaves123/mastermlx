@@ -3,6 +3,8 @@ import numpy as np
 from mastermlx.robotics import RobotModel
 from mastermlx.sim import (
     RobotSimulation,
+    SimulationTrace,
+    compare_simulation_traces,
     SimpleRobotSim,
     SimpleWorld,
     load_world_config,
@@ -134,6 +136,77 @@ def test_robot_simulation_protocol_and_grasp_release():
     assert not truncated
     assert info["event"] == {"command": "release", "object": "part"}
     assert not item.attached
+
+
+def test_robot_simulation_rollout_is_reproducible_and_has_trace_metadata():
+    robot = RobotModel.from_urdf(_planar_2r_urdf())
+    world = SimpleWorld(robot)
+    env = RobotSimulation(world, dt=0.1, max_steps=8)
+    actions = np.asarray([[0.1, -0.1], [0.0, 0.2], [-0.1, 0.0]])
+
+    first = env.rollout(actions, seed=11)
+    second = env.rollout(actions, seed=11)
+
+    assert isinstance(first, SimulationTrace)
+    assert first.n_steps == actions.shape[0]
+    assert first.total_reward == np.sum(first["rewards"])
+    assert first.digest() == second.digest()
+    assert first.termination_reason is None
+    assert first["actions"].shape == actions.shape
+
+
+def test_simulation_trace_json_replay_and_episode_snapshot(tmp_path):
+    robot = RobotModel.from_urdf(_planar_2r_urdf())
+    world = SimpleWorld(robot)
+    world.add_object("part", [2.0, 0.0, 0.0])
+    env = RobotSimulation(world, dt=0.1, max_steps=8)
+    actions = np.asarray([[0.0, 0.0], [0.1, -0.1]])
+
+    trace = env.rollout(actions, seed=4)
+    path = trace.save_json(tmp_path / "episode.json")
+    loaded = type(trace).load_json(path)
+    assert loaded.digest() == trace.digest()
+    assert loaded.replay(env, seed=4).digest() == trace.digest()
+
+    env.reset(seed=5)
+    env.step({"joint": [0.0, 0.0], "gripper": 0.0})
+    snapshot = env.snapshot()
+    expected = env.observation()
+    env.step({"joint": [0.2, -0.2], "gripper": 1.0})
+    restored = env.restore(snapshot)
+    assert np.allclose(restored["state"], expected["state"])
+    assert restored["object_attached"].tolist() == expected["object_attached"].tolist()
+
+
+def test_simulation_trace_comparison_reports_first_divergence():
+    robot = RobotModel.from_urdf(_planar_2r_urdf())
+    world = SimpleWorld(robot)
+    env = RobotSimulation(world, dt=0.1, max_steps=8)
+    first = env.rollout(np.asarray([[0.0, 0.0], [0.1, -0.1]]), seed=2)
+    second = env.rollout(np.asarray([[0.0, 0.0], [0.2, -0.1]]), seed=2)
+
+    report = compare_simulation_traces(first, second)
+    assert not report["equal"]
+    assert report["length_match"]
+    assert report["first_divergence_index"] is not None
+    assert report["max_state_error"] > 0.0
+    assert first.compare(first)["equal"]
+
+
+def test_simulation_trace_plot_helpers_return_axes():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    robot = RobotModel.from_urdf(_planar_2r_urdf())
+    env = RobotSimulation(SimpleWorld(robot), dt=0.1, max_steps=8)
+    trace = env.rollout(np.asarray([[0.0, 0.0], [0.1, -0.1]]), seed=1)
+    axes = trace.plot(state_labels=["q1", "q2", "qd1", "qd2"])
+    comparison_axis = trace.plot_comparison(trace)
+    assert len(axes) == 2
+    assert comparison_axis.get_ylabel() == "state error"
+    plt.close("all")
 
 
 def test_robot_simulation_target_and_object_config():

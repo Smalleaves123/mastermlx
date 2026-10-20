@@ -27,7 +27,7 @@ def _load_backend(backend=None):
 def _load_cpp_backend(backend=None):
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.accel._signal_cpp")

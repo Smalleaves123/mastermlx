@@ -15,7 +15,7 @@ It gives you a broad set of classic ML algorithms, math utilities, and optional 
 - Pure Python fallback when compiled extensions are not available
 - Robotics foundations for transforms, kinematics, trajectories, Jacobians, canonical model aliases, and batch evaluation
 - General serial URDF spatial kinematics with arbitrary joint axes, batched FK/Jacobians, and damped task-space IK
-- 3D sphere/box/capsule collision checks and NumPy-only voxel occupancy maps from point clouds
+- 3D sphere/box/capsule collision checks and C++-accelerated voxel occupancy maps from point clouds
 - URDF collision boxes, primitives, OBJ/STL meshes, and spatial RRT/RRT* joint planning
 - Constraint-aware trajectory optimization with velocity, acceleration, and jerk limits
 - Spatial URDF dynamics with mass matrix, gravity, Coriolis, inverse/forward dynamics, and computed torque
@@ -56,6 +56,9 @@ The core package depends only on NumPy; plotting and comparison baselines are
 kept as optional extras.
 
 For user-compiled acceleration, see [`docs/acceleration.md`](docs/acceleration.md).
+Published platform wheels include the compiled extensions, so end users do not
+need Conda, Cython, pybind11, or a local C/C++ compiler. The local `cv`
+environment is used only to develop and validate those wheels.
 
 ## Quick Example
 

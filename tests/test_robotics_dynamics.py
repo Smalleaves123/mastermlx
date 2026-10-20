@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
+from mastermlx import get_backend, set_backend
 from mastermlx.robotics import LinkInertia, RobotModel
+from mastermlx.robotics.dynamics import _load_cpp_dynamics
 
 
 def _pendulum():
@@ -42,6 +44,22 @@ def test_batch_dynamics_support_reusable_buffers_and_gravity_torque():
     assert gravity is gravity_output
     assert np.allclose(matrices[:, 0, 0], 0.35)
     assert np.allclose(gravity[:, 0], [4.905, 0.0], atol=1e-12)
+
+
+def test_cpp_single_dynamics_matches_numpy_batch_kernel():
+    if _load_cpp_dynamics("auto") is None:
+        pytest.skip("C++ dynamics extension is unavailable")
+    robot = _pendulum()
+    old = get_backend()
+    try:
+        set_backend("numpy")
+        reference = (robot.mass_matrix([0.35]), robot.gravity_forces([0.35]))
+        set_backend("auto")
+        accelerated = (robot.mass_matrix([0.35]), robot.gravity_forces([0.35]))
+    finally:
+        set_backend(old)
+    np.testing.assert_allclose(accelerated[0], reference[0], atol=1e-12)
+    np.testing.assert_allclose(accelerated[1], reference[1], atol=1e-12)
 
 
 def test_inverse_and_forward_dynamics_round_trip_without_coriolis():

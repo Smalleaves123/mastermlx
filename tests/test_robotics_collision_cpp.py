@@ -12,6 +12,8 @@ from mastermlx.robotics import (
     chain_collision_summary_batch,
     chain_collision_report,
     robotics_backend_report,
+    robotics_api_contract,
+    robotics_health_report,
 )
 from mastermlx.robotics.collision import _load_cpp_collision
 
@@ -28,6 +30,19 @@ def test_robotics_backend_report_includes_collision_kernel():
     report = robotics_backend_report()
     assert "cpp_collision" in report
     assert isinstance(report["cpp_collision"], bool)
+    assert "capabilities" in report
+    assert isinstance(report["compiled_capabilities"], tuple)
+
+
+def test_robotics_health_report_and_contract_are_deployable():
+    contract = robotics_api_contract()
+    report = robotics_health_report()
+    assert contract["version"] == "1"
+    assert contract["units"]["length"] == "m"
+    assert contract["collision"]["touching_is_collision"]
+    assert report["status"] == "ready"
+    assert report["fallback_available"]
+    assert report["contract"] == contract
 
 
 def test_cpp_batch_clearance_matches_single_chain_reports():

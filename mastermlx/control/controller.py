@@ -69,6 +69,8 @@ class Controller:
         self.fault_ = None
 
     def _state(self, state):
+        if hasattr(state, "q") and hasattr(state, "qd"):
+            state = np.concatenate([np.asarray(state.q), np.asarray(state.qd)])
         value = np.asarray(state, dtype=float).reshape(-1)
         if value.shape != (2 * self.n_joints,) or not np.all(np.isfinite(value)):
             raise ValueError(f"state must be a finite vector with shape ({2 * self.n_joints},)")
@@ -200,6 +202,114 @@ class JointMPCController(Controller):
         return result
 
 
+class TaskSpacePDController(Controller):
+    """Cartesian pose PD controller using a robot's FK and geometric Jacobian.
+
+    The controller returns a joint-space acceleration-like command obtained by
+    mapping the Cartesian wrench through ``J.T``.  It only requires a robot
+    exposing ``fk`` and ``geometric_jacobian`` (or ``jacobian``), so it works
+    with both :class:`RobotModel` and :class:`URDFRobotModel` without a
+    simulator or hardware dependency.
+    """
+
+    name = "task_space_pd"
+
+    def __init__(self, robot, kp=4.0, kd=0.4, *, output_limits=None):
+        self.robot = robot
+        super().__init__(robot.n_joints)
+        self.kp = _vector(kp, 6, "kp")
+        self.kd = _vector(kd, 6, "kd")
+        if np.any(self.kp < 0.0) or np.any(self.kd < 0.0):
+            raise ValueError("kp and kd must be non-negative")
+        self.output_limits = _output_limits(output_limits, self.n_joints)
+
+    @staticmethod
+    def _pose_error(current, target):
+        current = np.asarray(current, dtype=float)
+        target = np.asarray(target, dtype=float)
+        if current.shape != (4, 4) or target.shape != (4, 4):
+            raise ValueError("poses must have shape (4, 4)")
+        if not np.all(np.isfinite(current)) or not np.all(np.isfinite(target)):
+            raise ValueError("poses must contain only finite values")
+        position = target[:3, 3] - current[:3, 3]
+        # This small-angle orientation error is continuous around the current
+        # pose and is expressed in the world frame.
+        skew_error = 0.5 * (target[:3, :3] @ current[:3, :3].T - current[:3, :3] @ target[:3, :3].T)
+        orientation = np.array([skew_error[2, 1], skew_error[0, 2], skew_error[1, 0]])
+        return np.concatenate([position, orientation])
+
+    def update(self, reference, state, dt):
+        dt = float(dt)
+        if not np.isfinite(dt) or dt <= 0.0:
+            raise ValueError("dt must be positive and finite")
+        q, qd = self._state(state)
+        target = np.asarray(reference, dtype=float)
+        current = np.asarray(self.robot.fk(q), dtype=float)
+        jacobian_fn = getattr(self.robot, "geometric_jacobian", None)
+        if jacobian_fn is None:
+            jacobian_fn = self.robot.jacobian
+        jacobian = np.asarray(jacobian_fn(q), dtype=float)
+        if jacobian.shape != (6, self.n_joints):
+            raise ValueError(f"robot Jacobian must have shape (6, {self.n_joints})")
+        error = self._pose_error(current, target)
+        cartesian_velocity = jacobian @ qd
+        command = jacobian.T @ (self.kp * error - self.kd * cartesian_velocity)
+        output = command.copy()
+        if self.output_limits is not None:
+            lower, upper = self.output_limits
+            if lower is not None:
+                output = np.maximum(output, lower)
+            if upper is not None:
+                output = np.minimum(output, upper)
+        return self._record(output, saturated=not np.array_equal(command, output))
+
+
+class TaskSpaceImpedanceController(TaskSpacePDController):
+    """Cartesian impedance controller with an optional feed-forward wrench.
+
+    ``kp`` and ``kd`` are Cartesian stiffness and damping vectors ordered as
+    ``[x, y, z, rx, ry, rz]``.  ``desired_wrench`` is mapped through ``J.T``
+    and is useful for contact tasks; it defaults to zero, reducing the
+    controller to Cartesian PD with explicit impedance semantics.
+    """
+
+    name = "task_space_impedance"
+
+    def __init__(self, robot, kp=4.0, kd=0.4, *, desired_wrench=None, output_limits=None):
+        super().__init__(robot, kp=kp, kd=kd, output_limits=output_limits)
+        self.desired_wrench = _vector(
+            np.zeros(6) if desired_wrench is None else desired_wrench,
+            6,
+            "desired_wrench",
+        )
+
+    def update(self, reference, state, dt):
+        dt = float(dt)
+        if not np.isfinite(dt) or dt <= 0.0:
+            raise ValueError("dt must be positive and finite")
+        q, qd = self._state(state)
+        target = np.asarray(reference, dtype=float)
+        current = np.asarray(self.robot.fk(q), dtype=float)
+        jacobian_fn = getattr(self.robot, "geometric_jacobian", None)
+        if jacobian_fn is None:
+            jacobian_fn = self.robot.jacobian
+        jacobian = np.asarray(jacobian_fn(q), dtype=float)
+        if jacobian.shape != (6, self.n_joints):
+            raise ValueError(f"robot Jacobian must have shape (6, {self.n_joints})")
+        error = self._pose_error(current, target)
+        velocity = jacobian @ qd
+        wrench = self.kp * error - self.kd * velocity + self.desired_wrench
+        raw = jacobian.T @ wrench
+        output = raw.copy()
+        if self.output_limits is not None:
+            lower, upper = self.output_limits
+            if lower is not None:
+                output = np.maximum(output, lower)
+            if upper is not None:
+                output = np.minimum(output, upper)
+        return self._record(output, saturated=not np.array_equal(raw, output))
+
+
 class ComputedTorqueController(Controller):
     """Dynamics-compensated joint controller for DH or URDF robots."""
 
@@ -271,4 +381,6 @@ __all__ = [
     "ComputedTorqueController",
     "JointMPCController",
     "JointPDController",
+    "TaskSpacePDController",
+    "TaskSpaceImpedanceController",
 ]

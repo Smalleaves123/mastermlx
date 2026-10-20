@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Added a versioned robotics numerical contract, per-kernel capability report,
+  deployment health check, and release-wheel robotics smoke test.
+- Added an explicit `cpp` backend selection alongside `auto`, `cython`, and
+  `numpy`, while preserving automatic NumPy fallback behavior.
+- Projected ill-conditioned Kalman and EKF covariance matrices onto the
+  positive-semidefinite cone after prediction and update roundoff.
+- Added C++ batched chain self-collision summaries with link-radius inflation,
+  exclusion pairs, and NumPy parity for path-level collision APIs.
+- Added opt-in `PlanningResult` diagnostics for RRT/RRT*, including success
+  status, failure reason, iteration count, node count, cost, and elapsed time;
+  the default path-returning API is unchanged.
+- Added structured trajectory safety diagnostics with `status`,
+  `failure_reason`, and machine-readable `violation_details` while preserving
+  the existing `valid`/`execution_ready` mapping fields.
+- Added reproducible `SimulationTrace` records for `RobotSimulation.rollout`,
+  including actions, summary properties, and a stable digest for regression
+  comparisons; mapping-style access remains compatible.
+- Added JSON trace persistence, strict replay checks, and episode
+  `snapshot()`/`restore()` branching for deterministic simulation workflows.
+- Added `compare_simulation_traces()` and trace comparison helpers for state
+  error, reward error, termination parity, and first divergence diagnostics.
+- Added lazy Matplotlib plotting helpers on `SimulationTrace` for state,
+  reward, and per-step trace error inspection.
+- Added reusable `Scenario` definitions and `RobotSimulationBatch` for seeded,
+  independent batch episode rollouts with aggregate returns, lengths,
+  success rates, and termination reasons.
+- Added offline `SimulationMetrics` for tracking error, control effort,
+  collision/termination diagnostics, and optional sampled clearance; missing
+  measurements remain explicit rather than being reported as zero.
+- Added batch JSON summaries, pickle-free packed NPZ trajectories, and
+  per-episode replay artifacts with overwrite protection; preserved configured
+  initial states and validated whole action batches before mutating environments.
 - Added a fixed-workload estimation benchmark for Kalman, EKF, and particle
   filters, alongside benchmark contract coverage for estimation and planning.
 - Reduced RRT* distance-search overhead with squared-distance comparisons and

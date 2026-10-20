@@ -8,8 +8,17 @@ from mastermlx.robotics import (
     chain_positions_batch,
     geometric_jacobian_batch,
     robotics_backend_report,
+    VoxelOccupancyGrid,
 )
-from mastermlx.robotics.kinematics import _load_cpp_kinematics, forward_kinematics_batch
+from mastermlx.robotics.kinematics import (
+    _load_cpp_kinematics,
+    forward_kinematics_and_jacobian_batch,
+    forward_kinematics_batch,
+)
+from mastermlx.robotics.collision import (
+    _self_collision_summary_batch,
+    chain_self_collision_report,
+)
 
 
 def _links():
@@ -26,6 +35,22 @@ def test_robotics_backend_report_is_consistent():
     assert report["active"] in {"numpy", "cython", "cpp"}
     assert isinstance(report["cpp_kinematics"], bool)
     assert isinstance(report["cpp_spatial"], bool)
+    assert isinstance(report["cpp_occupancy"], bool)
+
+
+def test_explicit_cpp_backend_selects_native_robotics_kernels():
+    cpp = _load_cpp_kinematics("cpp")
+    if cpp is None:
+        pytest.skip("C++ robotics extension is unavailable")
+    old = get_backend()
+    try:
+        set_backend("cpp")
+        report = robotics_backend_report()
+        assert report["requested"] == "cpp"
+        assert report["active"] == "cpp"
+        assert report["cpp_kinematics"]
+    finally:
+        set_backend(old)
 
 
 def test_cpp_batch_kinematics_matches_numpy_with_base_tool():
@@ -55,6 +80,13 @@ def test_cpp_batch_kinematics_matches_numpy_with_base_tool():
     assert np.allclose(jac_accelerated, jac_reference, atol=1e-12)
 
 
+def test_combined_batch_kinematics_matches_separate_calls():
+    q = np.array([[0.1, 0.03, -0.2], [-0.4, -0.02, 0.25], [0.7, 0.08, 0.1]])
+    transforms, jacobians = forward_kinematics_and_jacobian_batch(_links(), q)
+    np.testing.assert_allclose(transforms, forward_kinematics_batch(_links(), q), atol=1e-12)
+    np.testing.assert_allclose(jacobians, geometric_jacobian_batch(_links(), q), atol=1e-12)
+
+
 def test_cpp_batch_chain_positions_matches_numpy_with_base_tool():
     cpp = _load_cpp_kinematics("auto")
     if cpp is None or not hasattr(cpp, "chain_positions_batch_dh"):
@@ -77,3 +109,111 @@ def test_cpp_batch_chain_positions_matches_numpy_with_base_tool():
         set_backend(old)
 
     assert np.allclose(accelerated, reference, atol=1e-12)
+
+
+def test_cpp_voxel_queries_match_numpy_fallback():
+    from mastermlx.robotics.occupancy import _load_cpp_occupancy
+
+    if _load_cpp_occupancy("auto") is None:
+        pytest.skip("C++ occupancy extension is unavailable")
+    cloud = np.array([[0.12, 0.18, 0.22], [0.77, 0.51, 0.33], [1.4, 0.0, 0.0]])
+    queries = np.array([[0.12, 0.18, 0.22], [0.4, 0.4, 0.4], [1.1, 0.1, 0.1]])
+    old = get_backend()
+    try:
+        set_backend("numpy")
+        reference = VoxelOccupancyGrid.from_point_cloud(
+            cloud, bounds=([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), resolution=0.3
+        )
+        reference_values = (
+            reference.occupied.copy(),
+            reference.is_occupied(queries),
+            reference.collision_free(queries, radius=0.01),
+            reference.minimum_clearance(queries),
+            reference.polyline_collision_free([[0.0, 0.18, 0.22], [0.9, 0.18, 0.22]]),
+        )
+        set_backend("auto")
+        accelerated = VoxelOccupancyGrid.from_point_cloud(
+            cloud, bounds=([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), resolution=0.3
+        )
+        accelerated_values = (
+            accelerated.occupied.copy(),
+            accelerated.is_occupied(queries),
+            accelerated.collision_free(queries, radius=0.01),
+            accelerated.minimum_clearance(queries),
+            accelerated.polyline_collision_free([[0.0, 0.18, 0.22], [0.9, 0.18, 0.22]]),
+        )
+    finally:
+        set_backend(old)
+
+    np.testing.assert_array_equal(accelerated_values[0], reference_values[0])
+    np.testing.assert_array_equal(accelerated_values[1], reference_values[1])
+    assert accelerated_values[2] == reference_values[2]
+    assert np.isclose(accelerated_values[3], reference_values[3], atol=1e-12)
+    assert accelerated_values[4] == reference_values[4]
+
+
+def test_cpp_voxel_polyline_batch_matches_numpy_fallback():
+    from mastermlx.robotics.occupancy import _load_cpp_occupancy
+
+    if _load_cpp_occupancy("auto") is None:
+        pytest.skip("C++ occupancy extension is unavailable")
+    polylines = np.array([
+        [[0.0, 0.2, 0.2], [0.4, 0.2, 0.2], [0.9, 0.2, 0.2]],
+        [[0.0, 0.8, 0.8], [0.4, 0.8, 0.8], [0.9, 0.8, 0.8]],
+    ])
+    cloud = np.array([[0.5, 0.2, 0.2], [0.6, 0.8, 0.8]])
+    old = get_backend()
+    try:
+        set_backend("numpy")
+        reference = VoxelOccupancyGrid.from_point_cloud(
+            cloud, bounds=([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), resolution=0.1
+        )
+        expected_free = reference.polyline_collision_free_batch(polylines, radius=0.0)
+        expected_clearance = reference.polyline_minimum_clearance_batch(polylines, radius=0.0)
+        set_backend("auto")
+        accelerated = VoxelOccupancyGrid.from_point_cloud(
+            cloud, bounds=([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), resolution=0.1
+        )
+        actual_free = accelerated.polyline_collision_free_batch(polylines, radius=0.0)
+        actual_clearance = accelerated.polyline_minimum_clearance_batch(polylines, radius=0.0)
+    finally:
+        set_backend(old)
+    np.testing.assert_array_equal(actual_free, expected_free)
+    np.testing.assert_allclose(actual_clearance, expected_clearance, atol=1e-12)
+
+
+def test_cpp_batch_self_collision_matches_numpy_and_exclusions():
+    from mastermlx.robotics.collision import _load_cpp_collision
+
+    if _load_cpp_collision("auto") is None or not hasattr(
+        _load_cpp_collision("auto"), "chain_self_collision_summary_batch"
+    ):
+        pytest.skip("C++ collision extension is unavailable")
+    points = np.array([
+        [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]],
+        [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+        [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+    ])
+    old = get_backend()
+    try:
+        set_backend("numpy")
+        reference = [
+            chain_self_collision_report(chain, link_radius=0.1)
+            for chain in points
+        ]
+        set_backend("auto")
+        clearances, collisions = _self_collision_summary_batch(points, link_radius=0.1)
+        excluded_clearances, excluded_collisions = _self_collision_summary_batch(
+            points, link_radius=0.1, exclusions=((0, 2),)
+        )
+    finally:
+        set_backend(old)
+
+    np.testing.assert_allclose(
+        clearances, [report["minimum_clearance"] for report in reference], atol=1e-12
+    )
+    np.testing.assert_array_equal(
+        collisions, [report["collision"] for report in reference]
+    )
+    assert excluded_clearances[0] == np.inf
+    assert not excluded_collisions[0]

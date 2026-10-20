@@ -110,6 +110,14 @@ cpp_exts = [
         language="c++",
     ),
     Extension(
+        "mastermlx.robotics._occupancy_cpp",
+        ["mastermlx/robotics/_occupancy_cpp.cpp"],
+        include_dirs=inc_dirs,
+        extra_compile_args=["-O3", *thread_flags],
+        extra_link_args=thread_flags,
+        language="c++",
+    ),
+    Extension(
         "mastermlx.robotics._retiming_cpp",
         ["mastermlx/robotics/_retiming_cpp.cpp"],
         include_dirs=inc_dirs,
@@ -133,6 +141,14 @@ cpp_exts = [
     Extension(
         "mastermlx.robotics._spatial_cpp",
         ["mastermlx/robotics/_spatial_cpp.cpp"],
+        include_dirs=inc_dirs,
+        extra_compile_args=["-O3", *thread_flags],
+        extra_link_args=thread_flags,
+        language="c++",
+    ),
+    Extension(
+        "mastermlx.planning._planning_cpp",
+        ["mastermlx/planning/_planning_cpp.cpp"],
         include_dirs=inc_dirs,
         extra_compile_args=["-O3", *thread_flags],
         extra_link_args=thread_flags,

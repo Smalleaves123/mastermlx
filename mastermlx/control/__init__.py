@@ -7,9 +7,12 @@ from .controller import (
     ComputedTorqueController,
     JointMPCController,
     JointPDController,
+    TaskSpacePDController,
+    TaskSpaceImpedanceController,
 )
 from .lqr import DiscreteLQR, finite_horizon_lqr, solve_discrete_are
 from .mpc import LinearMPC, control_backend_report, iLQR, rollout_dynamics, rollout_linear_dynamics
+from .safety import SafetyMonitor, SafetyReport
 
 __all__ = [
     "DiscreteLQR",
@@ -18,6 +21,8 @@ __all__ = [
     "ComputedTorqueController",
     "JointMPCController",
     "JointPDController",
+    "TaskSpacePDController",
+    "TaskSpaceImpedanceController",
     "LinearMPC",
     "PIDController",
     "control_backend_report",
@@ -26,4 +31,6 @@ __all__ = [
     "rollout_dynamics",
     "rollout_linear_dynamics",
     "solve_discrete_are",
+    "SafetyMonitor",
+    "SafetyReport",
 ]

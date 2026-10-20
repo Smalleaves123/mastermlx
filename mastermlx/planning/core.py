@@ -1,9 +1,53 @@
 from __future__ import annotations
 
+from functools import lru_cache
+import importlib
 import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+
+from ..config import get_backend
+from .results import PlanningResult
+
+
+@lru_cache(maxsize=3)
+def _load_cpp_planning(backend=None):
+    """Load optional C++ nearest-neighbor and steering geometry kernels."""
+
+    if backend is None:
+        backend = get_backend()
+    if backend not in {"auto", "cpp"}:
+        return None
+    try:
+        return importlib.import_module("mastermlx.planning._planning_cpp")
+    except ImportError:
+        return None
+
+
+def _nearest_and_steer(nodes, sample, step, search_radius=0.0, cpp=None):
+    """Return nearest index, steered state, and optional RRT* neighbors."""
+
+    if cpp is not None and callable(getattr(cpp, "nearest_and_steer", None)):
+        nearest, new, indices, distances = cpp.nearest_and_steer(
+            np.ascontiguousarray(nodes),
+            np.ascontiguousarray(sample),
+            float(step),
+            float(search_radius),
+        )
+        return int(nearest), np.asarray(new, dtype=float), np.asarray(indices, dtype=np.int64), np.asarray(distances, dtype=float)
+    deltas = nodes - sample
+    distance_squares = np.sum(deltas * deltas, axis=1)
+    nearest = int(np.argmin(distance_squares))
+    delta = sample - nodes[nearest]
+    length = math.sqrt(float(distance_squares[nearest]))
+    new = nodes[nearest] if length == 0.0 else nodes[nearest] + delta * min(step, length) / length
+    if search_radius > 0.0:
+        new_distance_squares = np.sum((nodes - new) ** 2, axis=1)
+        mask = new_distance_squares <= search_radius * search_radius
+        return nearest, new, np.flatnonzero(mask), new_distance_squares[mask]
+    return nearest, new, np.empty(0, dtype=np.int64), np.empty(0, dtype=float)
 
 
 def _bounds(bounds, dims=None):
@@ -42,10 +86,11 @@ def _validate_workers(workers):
 class _EdgeQueryPool:
     """Run ordered edge checks through a bounded, optional worker pool."""
 
-    def __init__(self, hit, step, edge_free=None, workers=1):
+    def __init__(self, hit, step, edge_free=None, edge_batch_free=None, workers=1):
         self.hit = hit
         self.step = step
         self.edge_free = edge_free
+        self.edge_batch_free = edge_batch_free
         self.executor = None if workers == 1 else ThreadPoolExecutor(max_workers=workers)
 
     def __enter__(self):
@@ -60,6 +105,12 @@ class _EdgeQueryPool:
         edges = list(edges)
         if not edges:
             return []
+
+        if self.edge_batch_free is not None:
+            values = list(self.edge_batch_free(edges, self.step))
+            if len(values) != len(edges):
+                raise ValueError("edge_batch_free must return one result per edge")
+            return [bool(value) for value in values]
 
         def evaluate(edge):
             return _clear(edge[0], edge[1], self.hit, self.step, edge_free=self.edge_free)
@@ -113,7 +164,9 @@ def rrt(
     random_state=None,
     collision_step=None,
     edge_free=None,
+    edge_batch_free=None,
     workers=1,
+    return_report=False,
 ):
     """Plan a collision-free path in an arbitrary-dimensional state space."""
 
@@ -137,25 +190,42 @@ def rrt(
     _validate_workers(workers)
     if not _free(start, hit) or not _free(goal, hit):
         raise ValueError("start and goal must be free")
+    started = time.perf_counter()
+
+    def finish(path, reason, iterations, n_nodes):
+        if not return_report:
+            return path
+        cost = float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))) if path is not None else float("inf")
+        return PlanningResult(
+            path=path,
+            success=path is not None,
+            reason=reason,
+            planner="rrt",
+            iterations=iterations,
+            n_nodes=n_nodes,
+            cost=cost,
+            elapsed_seconds=time.perf_counter() - started,
+        )
+
     if np.array_equal(start, goal):
-        return start[None, :]
+        return finish(start[None, :], "start_equals_goal", 0, 1)
 
     rng = np.random.default_rng(random_state)
+    cpp = _load_cpp_planning(get_backend())
     maximum_nodes = max_iter + 2
     nodes = np.empty((min(maximum_nodes, 1024), start.size), dtype=float)
     nodes[0] = start
     node_count = 1
     parents = [-1]
-    for _ in range(max_iter):
+    for iteration in range(1, max_iter + 1):
         sample = goal if rng.random() < goal_rate else rng.uniform(bounds[:, 0], bounds[:, 1])
-        dist = np.sum((nodes[:node_count] - sample) ** 2, axis=1)
-        near_idx = int(np.argmin(dist))
+        near_idx, new, _, _ = _nearest_and_steer(
+            nodes[:node_count], sample, step, cpp=cpp
+        )
         near = nodes[near_idx]
-        delta = sample - near
-        length = float(np.linalg.norm(delta))
+        length = float(np.linalg.norm(sample - near))
         if length == 0.0:
             continue
-        new = near + delta * min(step, length) / length
         if not _free(new, hit) or not _clear(near, new, hit, collision_step, edge_free=edge_free):
             continue
         if node_count == nodes.shape[0]:
@@ -171,8 +241,8 @@ def rrt(
             nodes[node_count] = goal
             parents.append(node_count - 1)
             node_count += 1
-            return _path(nodes, parents, node_count - 1)
-    return None
+            return finish(_path(nodes, parents, node_count - 1), "goal_reached", iteration, node_count)
+    return finish(None, "max_iterations_reached", max_iter, node_count)
 
 
 def rrt_star(
@@ -189,7 +259,9 @@ def rrt_star(
     collision_step=None,
     stop_on_first_path=False,
     edge_free=None,
+    edge_batch_free=None,
     workers=1,
+    return_report=False,
 ):
     """Plan a collision-free path with RRT* rewiring.
 
@@ -230,8 +302,25 @@ def rrt_star(
     stop_on_first_path = bool(stop_on_first_path)
     if not _free(start, hit) or not _free(goal, hit):
         raise ValueError("start and goal must be free")
+    started = time.perf_counter()
+
+    def finish(path, reason, iterations, n_nodes):
+        if not return_report:
+            return path
+        cost = float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))) if path is not None else float("inf")
+        return PlanningResult(
+            path=path,
+            success=path is not None,
+            reason=reason,
+            planner="rrt_star",
+            iterations=iterations,
+            n_nodes=n_nodes,
+            cost=cost,
+            elapsed_seconds=time.perf_counter() - started,
+        )
+
     if np.array_equal(start, goal):
-        return start[None, :]
+        return finish(start[None, :], "start_equals_goal", 0, 1)
 
     rng = np.random.default_rng(random_state)
     maximum_nodes = max_iter + 2
@@ -243,34 +332,34 @@ def rrt_star(
     children: list[set[int]] = [set()]
     best_goal = None
     best_cost = float("inf")
+    cpp = _load_cpp_planning(get_backend())
 
-    with _EdgeQueryPool(hit, collision_step, edge_free=edge_free, workers=workers) as queries:
-        for _ in range(max_iter):
+    with _EdgeQueryPool(
+        hit,
+        collision_step,
+        edge_free=edge_free,
+        edge_batch_free=edge_batch_free,
+        workers=workers,
+    ) as queries:
+        for iteration in range(1, max_iter + 1):
             sample = goal if rng.random() < goal_rate else rng.uniform(bounds[:, 0], bounds[:, 1])
-            deltas = nodes[:node_count] - sample
-            distance_squares = np.sum(deltas * deltas, axis=1)
-            nearest_index = int(np.argmin(distance_squares))
+            nearest_index, new, near_indices, new_distance_squares = _nearest_and_steer(
+                nodes[:node_count], sample, step, search_radius, cpp=cpp
+            )
             nearest = nodes[nearest_index]
-            delta = sample - nearest
-            length = math.sqrt(float(np.dot(delta, delta)))
+            length = math.sqrt(float(np.dot(sample - nearest, sample - nearest)))
             if length == 0.0:
                 continue
-            new = nearest + delta * min(step, length) / length
             if not _free(new, hit) or not queries.check([(nearest, new)])[0]:
                 continue
 
-            new_deltas = nodes[:node_count] - new
-            new_distance_squares = np.sum(new_deltas * new_deltas, axis=1)
-            near_indices = np.flatnonzero(new_distance_squares <= search_radius * search_radius)
             parent = nearest_index
-            parent_cost = costs[nearest_index] + math.sqrt(
-                float(new_distance_squares[nearest_index])
-            )
+            parent_cost = costs[nearest_index] + float(np.linalg.norm(new - nearest))
             parent_candidates = []
-            for index in near_indices:
+            for index, distance_square in zip(near_indices, new_distance_squares):
                 index = int(index)
                 candidate = nodes[index]
-                edge_cost = math.sqrt(float(new_distance_squares[index]))
+                edge_cost = math.sqrt(float(distance_square))
                 cost = costs[index] + edge_cost
                 if cost < parent_cost:
                     parent_candidates.append((index, cost, candidate))
@@ -291,11 +380,11 @@ def rrt_star(
             node_count += 1
 
             rewire_candidates = []
-            for index in near_indices:
+            for index, distance_square in zip(near_indices, new_distance_squares):
                 index = int(index)
                 if index == parent:
                     continue
-                edge_cost = math.sqrt(float(new_distance_squares[index]))
+                edge_cost = math.sqrt(float(distance_square))
                 rewired_cost = parent_cost + edge_cost
                 if rewired_cost + 1e-12 < costs[index]:
                     rewire_candidates.append((index, rewired_cost, nodes[index]))
@@ -329,9 +418,11 @@ def rrt_star(
                     _reparent(best_goal, new_index, total_goal_cost, parents, costs, children)
                 best_cost = total_goal_cost
                 if stop_on_first_path:
-                    return _path(nodes, parents, best_goal)
+                    return finish(_path(nodes, parents, best_goal), "goal_reached", iteration, node_count)
 
-    return None if best_goal is None else _path(nodes, parents, best_goal)
+    if best_goal is None:
+        return finish(None, "max_iterations_reached", max_iter, node_count)
+    return finish(_path(nodes, parents, best_goal), "goal_reached", max_iter, node_count)
 
 
 def smooth(path, hit=None, n=100, random_state=None, edge_free=None, workers=1):

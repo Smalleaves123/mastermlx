@@ -22,7 +22,7 @@ def _load_cpp_collision(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._collision_cpp")
@@ -989,6 +989,52 @@ def chain_self_collision_report(points, *, link_radius=0.0, exclusions=()):
     })
 
 
+def _pack_self_collision_exclusions(exclusions, n_segments):
+    """Normalize self-collision exclusions for the optional compiled kernel."""
+
+    pairs = []
+    for pair in exclusions:
+        values = tuple(int(value) for value in pair)
+        if len(values) != 2 or min(values) < 0 or max(values) >= n_segments:
+            raise ValueError("self-collision exclusions must contain valid segment-index pairs")
+        pairs.append(tuple(sorted(values)))
+    if not pairs:
+        return np.empty((0, 2), dtype=np.int64)
+    return np.ascontiguousarray(np.asarray(sorted(set(pairs)), dtype=np.int64))
+
+
+def _self_collision_summary_batch(points, *, link_radius=0.0, exclusions=()):
+    """Return per-chain self-collision clearance and collision flags."""
+
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 3 or points.shape[0] < 1 or points.shape[1] < 1 or points.shape[2] < 1:
+        raise ValueError("points must have shape (n_samples, n_points, n_dims)")
+    if not np.all(np.isfinite(points)):
+        raise ValueError("points must contain only finite values")
+    link_radius = float(link_radius)
+    if link_radius < 0.0 or not np.isfinite(link_radius):
+        raise ValueError("link_radius must be a non-negative finite value")
+    packed_exclusions = _pack_self_collision_exclusions(exclusions, max(0, points.shape[1] - 1))
+    cpp = _load_cpp_collision(get_backend())
+    if (
+        points.shape[2] in (2, 3)
+        and cpp is not None
+        and callable(getattr(cpp, "chain_self_collision_summary_batch", None))
+    ):
+        clearances, collisions = cpp.chain_self_collision_summary_batch(
+            np.ascontiguousarray(points), packed_exclusions, link_radius
+        )
+        return np.asarray(clearances, dtype=float), np.asarray(collisions, dtype=bool)
+    reports = [
+        chain_self_collision_report(chain, link_radius=link_radius, exclusions=packed_exclusions)
+        for chain in points
+    ]
+    return (
+        np.asarray([report["minimum_clearance"] for report in reports], dtype=float),
+        np.asarray([report["collision"] for report in reports], dtype=bool),
+    )
+
+
 def robot_collision_report(
     robot,
     joint_values=None,
@@ -1088,25 +1134,145 @@ def path_collision_free(
     if occupancy_grid is None:
         occupancy_free = np.ones(samples.shape[0], dtype=bool)
     else:
-        occupancy_free = np.asarray(
-            [
-                occupancy_grid.polyline_collision_free(chain, radius=link_radius)
-                for chain in points
-            ],
-            dtype=bool,
+        batch_query = getattr(occupancy_grid, "polyline_collision_free_batch", None)
+        occupancy_free = (
+            np.asarray(batch_query(points, radius=link_radius), dtype=bool)
+            if callable(batch_query)
+            else np.asarray(
+                [occupancy_grid.polyline_collision_free(chain, radius=link_radius) for chain in points],
+                dtype=bool,
+            )
         )
     if check_self_collision:
-        self_free = np.asarray([
-            not chain_self_collision_report(
-                chain,
-                link_radius=link_radius,
-                exclusions=self_collision_exclusions,
-            )["collision"]
-            for chain in points
-        ], dtype=bool)
+        _, self_collision = _self_collision_summary_batch(
+            points, link_radius=link_radius, exclusions=self_collision_exclusions
+        )
+        self_free = ~self_collision
     else:
         self_free = np.ones(samples.shape[0], dtype=bool)
     return bool(np.all(geometric_free & occupancy_free & self_free))
+
+
+def batch_path_collision_free(
+    robot,
+    joint_paths,
+    obstacles: Iterable[object],
+    *,
+    clearance=0.0,
+    link_radius=0.0,
+    interpolation_step=0.05,
+    occupancy_grid=None,
+    check_self_collision=False,
+    self_collision_exclusions=(),
+):
+    """Check multiple joint paths with one batched kinematics/collision pass."""
+
+    try:
+        values = np.asarray(joint_paths, dtype=float)
+    except (TypeError, ValueError):
+        values = None
+    raw_paths = values if values is not None and values.ndim == 3 else joint_paths
+    paths = [_path_samples(robot, path, interpolation_step) for path in raw_paths]
+    if not paths:
+        raise ValueError("joint_paths must contain at least one path")
+    offsets = np.cumsum([0, *[path.shape[0] for path in paths]])
+    samples = np.concatenate(paths, axis=0)
+    points = robot.frame_positions_batch(samples)
+    per_sample = np.asarray(
+        chain_collision_free_batch(
+            points, obstacles, clearance=clearance, link_radius=link_radius
+        ),
+        dtype=bool,
+    )
+    if occupancy_grid is not None:
+        batch_query = getattr(occupancy_grid, "polyline_collision_free_batch", None)
+        occupancy_free = (
+            np.asarray(batch_query(points, radius=link_radius), dtype=bool)
+            if callable(batch_query)
+            else np.asarray(
+                [occupancy_grid.polyline_collision_free(chain, radius=link_radius) for chain in points],
+                dtype=bool,
+            )
+        )
+        per_sample &= occupancy_free
+    if check_self_collision:
+        _, self_collision = _self_collision_summary_batch(
+            points, link_radius=link_radius, exclusions=self_collision_exclusions
+        )
+        per_sample &= ~self_collision
+    return np.asarray(
+        [bool(np.all(per_sample[offsets[index] : offsets[index + 1]])) for index in range(len(paths))],
+        dtype=bool,
+    )
+
+
+def batch_path_collision_summary(
+    robot,
+    joint_paths,
+    obstacles: Iterable[object],
+    *,
+    link_radius=0.0,
+    interpolation_step=0.05,
+    occupancy_grid=None,
+    check_self_collision=False,
+    self_collision_exclusions=(),
+):
+    """Return per-path collision and clearance summaries for many paths."""
+
+    try:
+        values = np.asarray(joint_paths, dtype=float)
+    except (TypeError, ValueError):
+        values = None
+    raw_paths = values if values is not None and values.ndim == 3 else joint_paths
+    paths = [_path_samples(robot, path, interpolation_step) for path in raw_paths]
+    if not paths:
+        raise ValueError("joint_paths must contain at least one path")
+    offsets = np.cumsum([0, *[path.shape[0] for path in paths]])
+    samples = np.concatenate(paths, axis=0)
+    points = robot.frame_positions_batch(samples)
+    summary = chain_collision_summary_batch(points, obstacles, link_radius=link_radius)
+    clearances = np.asarray(summary["minimum_clearance"], dtype=float)
+    collision = np.asarray(summary["collision"], dtype=bool)
+    if occupancy_grid is not None:
+        batch_query = getattr(occupancy_grid, "polyline_minimum_clearance_batch", None)
+        occupancy = (
+            np.asarray(batch_query(points, radius=link_radius), dtype=float)
+            if callable(batch_query)
+            else np.asarray(
+                [occupancy_grid.minimum_clearance(chain, radius=link_radius) for chain in points],
+                dtype=float,
+            )
+        )
+        clearances = np.minimum(clearances, occupancy)
+        collision |= occupancy <= 0.0
+    if check_self_collision:
+        self_clearance, self_collision = _self_collision_summary_batch(
+            points, link_radius=link_radius, exclusions=self_collision_exclusions
+        )
+        clearances = np.minimum(clearances, self_clearance)
+        collision |= self_collision
+    per_path_clearance = np.asarray(
+        [np.min(clearances[offsets[index] : offsets[index + 1]]) for index in range(len(paths))],
+        dtype=float,
+    )
+    per_path_collision = np.asarray(
+        [np.any(collision[offsets[index] : offsets[index + 1]]) for index in range(len(paths))],
+        dtype=bool,
+    )
+    first_indices = np.full(len(paths), -1, dtype=np.int64)
+    for index in range(len(paths)):
+        hits = np.flatnonzero(collision[offsets[index] : offsets[index + 1]])
+        if hits.size:
+            first_indices[index] = int(hits[0])
+    return RobotResult({
+        "collision": per_path_collision,
+        "minimum_clearance": per_path_clearance,
+        "first_collision_index": first_indices,
+        "n_paths": len(paths),
+        "sample_counts": np.asarray([path.shape[0] for path in paths], dtype=np.int64),
+        "clearances": clearances,
+        "samples": samples,
+    })
 
 
 def path_collision_summary(
@@ -1147,18 +1313,11 @@ def path_collision_summary(
         occupancy_clearances = None
     self_clearances = None
     if check_self_collision:
-        self_clearances = np.asarray([
-            chain_self_collision_report(
-                chain,
-                link_radius=link_radius,
-                exclusions=self_collision_exclusions,
-            )["minimum_clearance"]
-            for chain in points
-        ], dtype=float)
-        clearances = np.minimum(clearances, self_clearances)
-        summary["collision"] = np.asarray(summary["collision"], dtype=bool) | (
-            self_clearances <= 1e-12
+        self_clearances, self_collision = _self_collision_summary_batch(
+            points, link_radius=link_radius, exclusions=self_collision_exclusions
         )
+        clearances = np.minimum(clearances, self_clearances)
+        summary["collision"] = np.asarray(summary["collision"], dtype=bool) | self_collision
     collision_indices = np.flatnonzero(summary["collision"])
     finite = clearances[np.isfinite(clearances)]
     result = {
@@ -1236,6 +1395,8 @@ __all__ = [
     "SphereObstacle",
     "chain_collision_report",
     "chain_self_collision_report",
+    "batch_path_collision_free",
+    "batch_path_collision_summary",
     "path_collision_free",
     "path_collision_summary",
     "path_collision_report",

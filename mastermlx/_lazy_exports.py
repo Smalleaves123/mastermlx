@@ -64,6 +64,8 @@ _PACKAGE_EXPORTS = {
         "ComputedTorqueController",
         "JointMPCController",
         "JointPDController",
+        "TaskSpacePDController",
+        "TaskSpaceImpedanceController",
         "LinearMPC",
         "PIDController",
         "control_backend_report",
@@ -71,7 +73,9 @@ _PACKAGE_EXPORTS = {
         "iLQR",
         "rollout_dynamics",
         "rollout_linear_dynamics",
-        "solve_discrete_are"
+        "solve_discrete_are",
+        "SafetyMonitor",
+        "SafetyReport"
     ],
     "mastermlx.data": [
         "GridSearchCV",
@@ -415,6 +419,7 @@ _PACKAGE_EXPORTS = {
         "quad_gd"
     ],
     "mastermlx.planning": [
+        "PlanningResult",
         "rrt",
         "rrt_star",
         "smooth"
@@ -495,6 +500,8 @@ _PACKAGE_EXPORTS = {
         "chain_collision_free_batch",
         "chain_collision_details_batch",
         "chain_collision_summary_batch",
+        "batch_path_collision_free",
+        "batch_path_collision_summary",
         "check_joint_limits",
         "chain_positions",
         "chain_positions_batch",
@@ -508,6 +515,7 @@ _PACKAGE_EXPORTS = {
         "finite_difference_jacobian",
         "forward_kinematics",
         "forward_kinematics_batch",
+        "forward_kinematics_and_jacobian_batch",
         "forward_dynamics_batch",
         "geometric_jacobian",
         "geometric_jacobian_batch",
@@ -520,6 +528,10 @@ _PACKAGE_EXPORTS = {
         "inverse_kinematics_batch",
         "inverse_dynamics_batch",
         "robotics_backend_report",
+        "ROBOTICS_API_CONTRACT_VERSION",
+        "assert_robotics_ready",
+        "robotics_api_contract",
+        "robotics_health_report",
         "joint_limit_violation",
         "joint_trajectory",
         "plan_joint_path",
@@ -550,6 +562,9 @@ _PACKAGE_EXPORTS = {
         "parse_urdf",
         "RobotModel",
         "RobotResult",
+        "RobotState",
+        "StateEstimator",
+        "JointStateEKF",
         "JointTrajectory",
         "RobotExperiment",
         "RobotWorkcell",

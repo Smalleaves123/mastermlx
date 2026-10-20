@@ -23,7 +23,7 @@ def _load_cpp_dynamics(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._dynamics_cpp")
@@ -201,6 +201,11 @@ def mass_matrix(links, link_inertias, joint_values=None, *, base=None):
     values = np.asarray(joint_values, dtype=float).reshape(-1)
     if values.shape != (len(links),) or not np.all(np.isfinite(values)):
         raise ValueError(f"joint_values must be a finite vector with shape ({len(links)},)")
+    cpp = _load_cpp_dynamics(get_backend())
+    if cpp is not None and callable(getattr(cpp, "mass_matrix_batch_dh", None)):
+        return mass_matrix_batch(
+            links, inertias, values[None, :], base=base
+        )[0]
     return _mass_matrix_single(links, inertias, values, base=base)
 
 
@@ -245,6 +250,11 @@ def gravity_forces(links, link_inertias, joint_values=None, *, gravity=(0.0, 0.0
         raise ValueError(f"joint_values must be a finite vector with shape ({len(links)},)")
     if gravity.shape != (3,) or not np.all(np.isfinite(gravity)):
         raise ValueError("gravity must be a finite 3-vector")
+    cpp = _load_cpp_dynamics(get_backend())
+    if cpp is not None and callable(getattr(cpp, "gravity_forces_batch_dh", None)):
+        return gravity_forces_batch(
+            links, inertias, values[None, :], gravity=gravity, base=base
+        )[0]
     return _gravity_single(links, inertias, values, gravity, base=base)
 
 

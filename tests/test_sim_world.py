@@ -2,7 +2,7 @@ import numpy as np
 import json
 
 from mastermlx.robotics import RobotModel
-from mastermlx.sim import SimpleWorld, load_world_config
+from mastermlx.sim import Scenario, SimpleWorld, load_world_config
 
 
 def _planar_2r_dh():
@@ -107,3 +107,21 @@ def test_lidar_scan_skips_non_circular_obstacles():
 
     assert angles.shape == (16,)
     assert np.all(ranges == 5.0)
+
+
+def test_scenario_validates_persists_and_builds_fresh_environments(tmp_path):
+    config = {
+        "robot": {"name": "scenario_robot", "links": _planar_2r_dh()},
+        "obstacles": [{"center": [2.0, 0.0], "radius": 0.25}],
+        "state": [0.0, 0.0, 0.0, 0.0],
+        "sim": {"dt": 0.05, "damping": 0.1, "max_steps": 5},
+    }
+    scenario = Scenario.from_config(config)
+    report = scenario.validate()
+    assert report["valid"]
+    assert report["n_obstacles"] == 1
+    first = scenario.make_environment()
+    second = Scenario.from_config(scenario.save_json(tmp_path / "scenario.json")).make_environment()
+    assert np.array_equal(first.sim.state, second.sim.state)
+    assert first.dt == second.dt == 0.05
+    assert first.world.robot.name == second.world.robot.name == "scenario_robot"

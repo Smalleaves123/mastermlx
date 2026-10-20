@@ -346,6 +346,82 @@ static py::array_t<double> geometric_jacobian_batch_dh(
     return output;
 }
 
+static py::tuple forward_kinematics_and_jacobian_batch_dh(
+    Vector a_, Vector alpha_, Vector d_, Vector theta_, JointTypes joint_type_, Vector offset_,
+    Batch q_, py::object base, py::object tool) {
+    const auto a = a_.request();
+    const auto alpha = alpha_.request();
+    const auto d = d_.request();
+    const auto theta = theta_.request();
+    const auto joint_type = joint_type_.request();
+    const auto offset = offset_.request();
+    const auto q = q_.request();
+    validate_inputs(a, alpha, d, theta, joint_type, offset, q);
+    const Transform base_transform = read_transform(base, "base");
+    const bool has_tool = !tool.is_none();
+    const Transform tool_transform = read_transform(tool, "tool");
+    const py::ssize_t samples = q.shape[0];
+    const py::ssize_t joints = a.shape[0];
+    py::array_t<double> transforms(
+        py::array::ShapeContainer(std::vector<py::ssize_t>{samples, 4, 4}));
+    py::array_t<double> jacobians(
+        py::array::ShapeContainer(std::vector<py::ssize_t>{samples, 6, joints}));
+
+    const auto* a_data = static_cast<const double*>(a.ptr);
+    const auto* alpha_data = static_cast<const double*>(alpha.ptr);
+    const auto* d_data = static_cast<const double*>(d.ptr);
+    const auto* theta_data = static_cast<const double*>(theta.ptr);
+    const auto* type_data = static_cast<const std::int8_t*>(joint_type.ptr);
+    const auto* offset_data = static_cast<const double*>(offset.ptr);
+    const auto* q_data = static_cast<const double*>(q.ptr);
+    auto* transform_data = static_cast<double*>(transforms.request().ptr);
+    auto* jacobian_data = static_cast<double*>(jacobians.request().ptr);
+    {
+        py::gil_scoped_release release;
+        parallel_rows(samples, joints, [&](py::ssize_t begin, py::ssize_t end) {
+            std::vector<double> origins(static_cast<std::size_t>(3 * joints));
+            std::vector<double> axes(static_cast<std::size_t>(3 * joints));
+            for (py::ssize_t sample = begin; sample < end; ++sample) {
+                double transform[16];
+                chain_transform(
+                    a_data, alpha_data, d_data, theta_data, type_data, offset_data,
+                    q_data + sample * joints, joints, base_transform,
+                    has_tool ? &tool_transform : nullptr,
+                    transform, origins.data(), axes.data());
+                std::copy(transform, transform + 16, transform_data + sample * 16);
+                const double px = transform[3];
+                const double py = transform[7];
+                const double pz = transform[11];
+                double* jacobian = jacobian_data + sample * 6 * joints;
+                for (py::ssize_t i = 0; i < joints; ++i) {
+                    const double dx = px - origins[3 * i];
+                    const double dy = py - origins[3 * i + 1];
+                    const double dz = pz - origins[3 * i + 2];
+                    const double ax = axes[3 * i];
+                    const double ay = axes[3 * i + 1];
+                    const double az = axes[3 * i + 2];
+                    if (type_data[i] != 0) {
+                        jacobian[i] = ay * dz - az * dy;
+                        jacobian[joints + i] = az * dx - ax * dz;
+                        jacobian[2 * joints + i] = ax * dy - ay * dx;
+                        jacobian[3 * joints + i] = ax;
+                        jacobian[4 * joints + i] = ay;
+                        jacobian[5 * joints + i] = az;
+                    } else {
+                        jacobian[i] = ax;
+                        jacobian[joints + i] = ay;
+                        jacobian[2 * joints + i] = az;
+                        jacobian[3 * joints + i] = 0.0;
+                        jacobian[4 * joints + i] = 0.0;
+                        jacobian[5 * joints + i] = 0.0;
+                    }
+                }
+            }
+        });
+    }
+    return py::make_tuple(transforms, jacobians);
+}
+
 PYBIND11_MODULE(_kinematics_cpp, m) {
     m.doc() = "C++ accelerated batched DH kinematics";
     m.def(
@@ -355,6 +431,11 @@ PYBIND11_MODULE(_kinematics_cpp, m) {
         py::arg("base") = py::none(), py::arg("tool") = py::none());
     m.def(
         "geometric_jacobian_batch_dh", &geometric_jacobian_batch_dh,
+        py::arg("a"), py::arg("alpha"), py::arg("d"), py::arg("theta"),
+        py::arg("joint_type"), py::arg("offset"), py::arg("q"),
+        py::arg("base") = py::none(), py::arg("tool") = py::none());
+    m.def(
+        "forward_kinematics_and_jacobian_batch_dh", &forward_kinematics_and_jacobian_batch_dh,
         py::arg("a"), py::arg("alpha"), py::arg("d"), py::arg("theta"),
         py::arg("joint_type"), py::arg("offset"), py::arg("q"),
         py::arg("base") = py::none(), py::arg("tool") = py::none());

@@ -25,6 +25,7 @@ from .kinematics import (
     dh_transform,
     forward_kinematics,
     forward_kinematics_batch,
+    forward_kinematics_and_jacobian_batch,
     inverse_kinematics,
     inverse_kinematics_batch,
     robotics_backend_report,
@@ -52,6 +53,8 @@ from .collision import (
     chain_collision_summary_batch,
     chain_collision_report,
     chain_self_collision_report,
+    batch_path_collision_free,
+    batch_path_collision_summary,
     mesh_collision_report,
     mesh_obstacle_clearance,
     path_collision_free,
@@ -87,7 +90,13 @@ from .spatial_dynamics import (
     spatial_inverse_dynamics_batch,
     spatial_mass_matrix,
 )
-from .results import JointTrajectory, RobotResult
+from .results import JointTrajectory, RobotResult, RobotState
+from .diagnostics import (
+    ROBOTICS_API_CONTRACT_VERSION,
+    assert_robotics_ready,
+    robotics_api_contract,
+    robotics_health_report,
+)
 from .experiment import RobotExperiment, compare_robot_models
 from .workcell import RobotWorkcell
 from .inspection import (
@@ -97,7 +106,7 @@ from .inspection import (
     look_at_pose,
     select_inspection_viewpoints,
 )
-from .state_estimation import PlanarPoseEKF, wrap_angle
+from .state_estimation import JointStateEKF, PlanarPoseEKF, StateEstimator, wrap_angle
 from .urdf_model import URDFRobotModel
 from .urdf_parser import URDFCollision, URDFJoint, URDFLink, URDFSerialChain, parse_urdf, urdf_to_dh_chain
 from .visualizer import plot_chain
@@ -117,6 +126,8 @@ __all__ = [
     "chain_collision_free_batch",
     "chain_collision_details_batch",
     "chain_collision_summary_batch",
+    "batch_path_collision_free",
+    "batch_path_collision_summary",
     "check_joint_limits",
     "chain_positions",
     "chain_positions_batch",
@@ -130,6 +141,7 @@ __all__ = [
     "finite_difference_jacobian",
     "forward_kinematics",
     "forward_kinematics_batch",
+    "forward_kinematics_and_jacobian_batch",
     "forward_dynamics_batch",
     "geometric_jacobian",
     "geometric_jacobian_batch",
@@ -172,6 +184,9 @@ __all__ = [
     "parse_urdf",
     "RobotModel",
     "RobotResult",
+    "RobotState",
+    "StateEstimator",
+    "JointStateEKF",
     "JointTrajectory",
     "RobotExperiment",
     "RobotWorkcell",
@@ -204,4 +219,8 @@ __all__ = [
     "validate_joint_limits",
     "unskew",
     "compare_robot_models",
+    "ROBOTICS_API_CONTRACT_VERSION",
+    "assert_robotics_ready",
+    "robotics_api_contract",
+    "robotics_health_report",
 ]

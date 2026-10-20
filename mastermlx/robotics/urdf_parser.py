@@ -72,7 +72,7 @@ def _load_cpp_spatial(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._spatial_cpp")

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mastermlx.control import JointPDController
-from mastermlx.robotics import LinkInertia, RobotModel, RobotWorkcell, URDFRobotModel
+from mastermlx.robotics import JointStateEKF, LinkInertia, RobotModel, RobotWorkcell, URDFRobotModel
 from mastermlx.sim import SimpleWorld
 
 
@@ -63,6 +63,22 @@ def test_workcell_uses_rrt_when_direct_path_is_blocked():
     assert np.allclose(path[0], q_start)
     assert np.allclose(path[-1], q_goal)
     assert workcell._collision_free_path(path)
+
+
+def test_workcell_checks_batch_candidate_paths():
+    workcell = _workcell()
+    workcell.world.add_obstacle((1.5, 0.0), 0.15)
+    paths = [
+        np.array([[np.pi / 2.0, 0.0], [-np.pi / 2.0, 0.0]]),
+        np.array([[np.pi / 2.0, 0.0], [np.pi / 2.0, 0.1], [np.pi / 2.0, 0.2]]),
+    ]
+    free = workcell.batch_path_collision_free(paths, interpolation_step=0.05)
+    summary = workcell.batch_path_collision_summary(paths, interpolation_step=0.05)
+    assert free.shape == (2,)
+    assert not free[0]
+    assert free[1]
+    assert np.array_equal(summary["collision"], ~free)
+    assert summary["sample_counts"].shape == (2,)
 
 
 def test_workcell_path_collision_summary_uses_batched_chain_queries():
@@ -167,6 +183,55 @@ def test_workcell_retimes_tracks_reports_and_exports(tmp_path):
     exported_report = json.loads(paths["safety_report_json"].read_text())
     assert exported_report["workcell"] == "planar2r"
     assert paths["tracking_csv"].is_file()
+
+
+def test_workcell_simulate_tracking_accepts_task_space_controller():
+    workcell = _workcell()
+    positions = np.array([[0.0, 0.0], [0.1, -0.05]])
+    poses = np.asarray([workcell.robot.fk(q) for q in positions])
+    tracking = workcell.simulate_tracking(
+        {"position": positions, "poses": poses, "time": np.array([0.0, 0.1])},
+        controller="task_space_pd",
+        gains=(2.0, 0.1),
+        control_limits=5.0,
+    )
+    assert tracking["controller"] == "task_space_pd"
+    assert tracking["controls"].shape == positions.shape
+    assert tracking["poses"].__len__() == positions.shape[0] + 1
+
+
+def test_workcell_tracking_can_use_joint_state_estimator():
+    workcell = _workcell()
+    positions = np.array([[0.0, 0.0], [0.1, -0.05], [0.2, -0.1]])
+    estimator = JointStateEKF(2, x0=np.zeros(4), Q=1e-8 * np.eye(4), R=1e-4 * np.eye(2))
+    tracking = workcell.simulate_tracking(
+        {"position": positions, "time": np.array([0.0, 0.1, 0.2])},
+        estimator=estimator,
+        gains=(2.0, 0.1),
+    )
+    assert tracking["estimator"] == "JointStateEKF"
+    assert tracking["estimated_states"].shape == (tracking["actual"].shape[0], 2 * workcell.n_joints)
+    assert len(tracking["estimated_covariances"]) == positions.shape[0]
+
+
+def test_workcell_estimator_measurements_support_noise_delay_and_seed():
+    workcell = _workcell()
+    positions = np.array([[0.0, 0.0], [0.1, -0.05], [0.2, -0.1]])
+
+    def run():
+        estimator = JointStateEKF(2, x0=np.zeros(4), Q=1e-8 * np.eye(4), R=1e-3 * np.eye(2))
+        return workcell.simulate_tracking(
+            {"position": positions, "time": np.array([0.0, 0.1, 0.2])},
+            estimator=estimator,
+            measurement_noise=0.01,
+            measurement_delay=1,
+            random_state=7,
+        )
+
+    first, second = run(), run()
+    np.testing.assert_array_equal(first["measurements"], second["measurements"])
+    assert first["measurement_delay"] == 1
+    assert first["measurements"].shape == positions.shape
 
 
 def test_workcell_plans_continuous_cartesian_targets_with_clearance():
@@ -331,6 +396,12 @@ def test_validate_trajectory_is_an_execution_gate():
     assert not report["execution_ready"]
     assert "invalid_time" in report["violations"]
     assert "collision" in report["violations"]
+    assert report["status"] == "rejected"
+    assert report["failure_reason"] == "invalid_time"
+    assert {item["code"] for item in report["violation_details"]} >= {
+        "invalid_time",
+        "collision",
+    }
     with pytest.raises(RuntimeError, match="collision"):
         workcell.validate_trajectory(unsafe, raise_on_failure=True)
 

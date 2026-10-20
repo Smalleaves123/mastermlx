@@ -10,6 +10,7 @@ from .kinematics import (
     chain_positions_batch,
     forward_kinematics,
     forward_kinematics_batch,
+    forward_kinematics_and_jacobian_batch,
     inverse_kinematics,
     inverse_kinematics_batch,
 )
@@ -26,6 +27,12 @@ from .dynamics import (
     normalize_link_inertias,
 )
 from .jacobian import geometric_jacobian, geometric_jacobian_batch
+from .collision import (
+    batch_path_collision_free,
+    batch_path_collision_summary,
+    path_collision_free,
+    path_collision_summary,
+)
 from .results import RobotResult
 from .urdf_parser import parse_urdf, urdf_to_dh_chain
 from .visualizer import plot_chain
@@ -289,6 +296,116 @@ class RobotModel:
 
         values = self.validate_joint_values(joint_values, batch=True, check_limits=self.joint_limits is not None)
         return geometric_jacobian_batch(self.links, values, base=self.base, tool=self.tool)
+
+    def kinematics_batch(self, joint_values):
+        """Return batched end-effector transforms and geometric Jacobians."""
+
+        values = self.validate_joint_values(
+            joint_values, batch=True, check_limits=self.joint_limits is not None
+        )
+        return forward_kinematics_and_jacobian_batch(
+            self.links, values, base=self.base, tool=self.tool
+        )
+
+    def path_collision_free(
+        self,
+        joint_path,
+        obstacles=(),
+        *,
+        clearance=0.0,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Return whether one joint path satisfies collision constraints."""
+
+        return path_collision_free(
+            self,
+            joint_path,
+            obstacles,
+            clearance=clearance,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
+
+    def path_collision_summary(
+        self,
+        joint_path,
+        obstacles=(),
+        *,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Return collision and clearance diagnostics for one joint path."""
+
+        return path_collision_summary(
+            self,
+            joint_path,
+            obstacles,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
+
+    def batch_path_collision_free(
+        self,
+        joint_paths,
+        obstacles=(),
+        *,
+        clearance=0.0,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Return one collision-free flag for each candidate joint path."""
+
+        return batch_path_collision_free(
+            self,
+            joint_paths,
+            obstacles,
+            clearance=clearance,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
+
+    def batch_path_collision_summary(
+        self,
+        joint_paths,
+        obstacles=(),
+        *,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Return per-path collision and clearance diagnostics."""
+
+        return batch_path_collision_summary(
+            self,
+            joint_paths,
+            obstacles,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
 
     def end_effector_velocity_batch(self, joint_values, joint_velocities, *, translational=False):
         """Map a batch of joint velocities to end-effector twists."""

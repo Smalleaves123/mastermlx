@@ -1,7 +1,15 @@
 import numpy as np
 
 from mastermlx import rrt, rrt_star, smooth
-from mastermlx.planning.core import _clear, _grow_node_storage, _reparent
+from mastermlx.planning import PlanningResult
+from mastermlx.planning.core import (
+    _EdgeQueryPool,
+    _clear,
+    _grow_node_storage,
+    _load_cpp_planning,
+    _nearest_and_steer,
+    _reparent,
+)
 
 
 def test_rrt_finds_a_free_path():
@@ -19,6 +27,53 @@ def test_rrt_finds_a_free_path():
     assert np.allclose(path[0], [0.1, 0.1])
     assert np.allclose(path[-1], [0.9, 0.9])
     assert np.all(np.linalg.norm(np.diff(path, axis=0), axis=1) <= 0.1 + 1e-12)
+
+
+def test_rrt_report_explains_success_and_failure_without_breaking_path_api():
+    success = rrt(
+        [0.1, 0.1],
+        [0.9, 0.9],
+        bounds=[[0.0, 1.0], [0.0, 1.0]],
+        step=0.1,
+        max_iter=2000,
+        random_state=0,
+        return_report=True,
+    )
+    assert isinstance(success, PlanningResult)
+    assert success.success
+    assert success.reason == "goal_reached"
+    assert success.path is success["path"]
+    assert success.iterations > 0
+    assert success.elapsed_seconds >= 0.0
+
+    start = np.array([0.1, 0.1])
+    goal = np.array([0.9, 0.9])
+    failure = rrt(
+        start,
+        goal,
+        bounds=[[0.0, 1.0], [0.0, 1.0]],
+        hit=lambda point: not (np.array_equal(point, start) or np.array_equal(point, goal)),
+        max_iter=5,
+        return_report=True,
+    )
+    assert isinstance(failure, PlanningResult)
+    assert not failure.success
+    assert failure.reason == "max_iterations_reached"
+    assert failure.path is None
+
+
+def test_cpp_nearest_and_steer_matches_numpy_geometry():
+    cpp = _load_cpp_planning("auto")
+    if cpp is None:
+        return
+    nodes = np.array([[0.0, 0.0], [0.4, 0.1], [0.8, 0.8], [0.2, 0.7]])
+    sample = np.array([0.55, 0.2])
+    expected = _nearest_and_steer(nodes, sample, 0.15, 0.35, cpp=None)
+    actual = _nearest_and_steer(nodes, sample, 0.15, 0.35, cpp=cpp)
+    assert actual[0] == expected[0]
+    np.testing.assert_allclose(actual[1], expected[1], atol=1e-14)
+    np.testing.assert_array_equal(actual[2], expected[2])
+    np.testing.assert_allclose(actual[3], expected[3], atol=1e-14)
 
 
 def test_planner_node_storage_grows_geometrically_and_preserves_nodes():
@@ -122,6 +177,19 @@ def test_rrt_star_worker_pool_preserves_seeded_path_order():
 def test_rrt_worker_validation_is_bounded():
     with np.testing.assert_raises(ValueError):
         rrt([0.0], [1.0], [[0.0, 1.0]], workers=0)
+
+
+def test_edge_query_pool_uses_ordered_batch_callback():
+    calls = []
+
+    def batch(edges, step):
+        calls.append((edges, step))
+        return [index % 2 == 0 for index, _ in enumerate(edges)]
+
+    with _EdgeQueryPool(None, 0.1, edge_batch_free=batch) as queries:
+        result = queries.check([(np.array([0.0]), np.array([1.0])) for _ in range(3)])
+    assert result == [True, False, True]
+    assert len(calls) == 1
 
 
 def test_smooth_keeps_endpoints():

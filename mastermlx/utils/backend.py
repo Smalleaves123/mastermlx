@@ -9,7 +9,7 @@ def use_cpp_backend(backend=None):
     """Return whether C++ kernels may be selected for this request."""
 
     selected = get_backend() if backend is None else str(backend).lower()
-    return selected == "auto"
+    return selected in {"auto", "cpp"}
 
 
 def use_cython_backend(backend=None):

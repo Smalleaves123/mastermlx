@@ -122,7 +122,7 @@ class _HistTree:
         self.n_bins = min(self.n_bins, n)
         self._compiled = False
         self._nodes = None
-        if _fit_hist_cpp is not None and get_backend() == "auto":
+        if _fit_hist_cpp is not None and get_backend() in {"auto", "cpp"}:
             self._nodes = tuple(
                 np.asarray(values)
                 for values in _fit_hist_cpp(
@@ -214,7 +214,7 @@ class _HistTree:
             if np.any(self.feature_indices_ >= X.shape[1]):
                 raise ValueError("X does not contain all features used by this tree")
             X = X[:, self.feature_indices_]
-        if self._compiled and _predict_hist_cpp is not None and get_backend() == "auto":
+        if self._compiled and _predict_hist_cpp is not None and get_backend() in {"auto", "cpp"}:
             return _predict_hist_cpp(X, *self._nodes)
         if self._compiled:
             features, bins, left, right, values = cast(tuple[np.ndarray, ...], self._nodes)

@@ -1,10 +1,225 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import hashlib
+import json
+from pathlib import Path
 
 import numpy as np
 
+from ..base import BaseResult
 from ..robotics.visualizer import plot_chain
+
+
+class SimulationTrace(BaseResult):
+    """Mapping-compatible, reproducible record returned by environment rollouts."""
+
+    @property
+    def n_steps(self):
+        return int(np.asarray(self["rewards"]).size)
+
+    @property
+    def total_reward(self):
+        return float(np.sum(np.asarray(self["rewards"], dtype=float)))
+
+    @property
+    def terminated(self):
+        values = np.asarray(self["terminated"], dtype=bool)
+        return bool(values[-1]) if values.size else False
+
+    @property
+    def truncated(self):
+        values = np.asarray(self["truncated"], dtype=bool)
+        return bool(values[-1]) if values.size else False
+
+    @property
+    def termination_reason(self):
+        infos = self.get("infos", ())
+        return None if not infos else infos[-1].get("termination_reason")
+
+    @property
+    def state_history(self):
+        """Return the recorded joint-state history as a dense array."""
+
+        return np.asarray([observation["state"] for observation in self["observations"]], dtype=float)
+
+    def digest(self):
+        """Return a stable digest for deterministic rollout comparisons."""
+
+        digest = hashlib.sha256()
+        digest.update(np.ascontiguousarray(self["actions"], dtype=np.float64).tobytes())
+        digest.update(np.ascontiguousarray(self["rewards"], dtype=np.float64).tobytes())
+        digest.update(np.ascontiguousarray(self["terminated"], dtype=np.uint8).tobytes())
+        digest.update(np.ascontiguousarray(self["truncated"], dtype=np.uint8).tobytes())
+        for observation in self["observations"]:
+            if isinstance(observation, Mapping):
+                for name in sorted(observation):
+                    value = observation[name]
+                    if isinstance(value, np.ndarray):
+                        digest.update(str(name).encode("utf-8"))
+                        digest.update(np.ascontiguousarray(value).tobytes())
+        return digest.hexdigest()
+
+    def save_json(self, path):
+        """Save the trace as a portable JSON artifact and return its path."""
+
+        output = Path(path)
+        self.to_json(output)
+        return output
+
+    @classmethod
+    def load_json(cls, path):
+        """Load a trace previously written by :meth:`save_json`."""
+
+        values = json.loads(Path(path).read_text(encoding="utf-8"))
+        values["actions"] = np.asarray(values["actions"], dtype=float)
+        values["rewards"] = np.asarray(values["rewards"], dtype=float)
+        values["terminated"] = np.asarray(values["terminated"], dtype=bool)
+        values["truncated"] = np.asarray(values["truncated"], dtype=bool)
+        for observation in values.get("observations", []):
+            if isinstance(observation, Mapping):
+                for name, value in list(observation.items()):
+                    if isinstance(value, list):
+                        observation[name] = np.asarray(value)
+        return cls(values)
+
+    def replay(self, environment, *, seed=None, strict=True):
+        """Replay the recorded actions and optionally enforce digest equality."""
+
+        reset_info = self.get("reset_info") or {}
+        if seed is None:
+            seed = reset_info.get("seed")
+        _, replay_reset_info = environment.reset(state=self.state_history[0].copy(), seed=seed)
+        replayed = environment.rollout(self["actions"], reset=False)
+        replayed["reset_info"] = replay_reset_info
+        if strict and replayed.digest() != self.digest():
+            raise RuntimeError(
+                "simulation replay diverged: "
+                f"expected {self.digest()}, got {replayed.digest()}"
+            )
+        return replayed
+
+    def compare(self, other, *, atol=1e-9, rtol=1e-7):
+        """Compare this trace with another trace using numerical tolerances."""
+
+        return compare_simulation_traces(self, other, atol=atol, rtol=rtol)
+
+    def metrics(self, *, dt=None, joint_targets=None, world=None):
+        """Evaluate tracking, control effort and collision metrics offline."""
+
+        from .metrics import SimulationMetrics
+
+        return SimulationMetrics.from_trace(self, dt=dt, joint_targets=joint_targets, world=world)
+
+    def plot(self, *, axes=None, state_labels=None, title=None):
+        """Plot state history and rewards for interactive simulation analysis."""
+
+        import matplotlib.pyplot as plt
+
+        states = self.state_history
+        rewards = np.asarray(self["rewards"], dtype=float)
+        if axes is None:
+            _, axes = plt.subplots(2, 1, sharex=False, figsize=(9, 6))
+        axes = np.asarray(axes, dtype=object).reshape(-1)
+        if axes.size != 2:
+            raise ValueError("axes must contain exactly two Matplotlib axes")
+        state_axis, reward_axis = axes
+        state_axis.plot(np.arange(states.shape[0]), states)
+        state_axis.set_ylabel("state")
+        state_axis.grid(True, alpha=0.25)
+        if state_labels is not None:
+            labels = tuple(state_labels)
+            if len(labels) != states.shape[1]:
+                raise ValueError("state_labels must contain one label per state dimension")
+            state_axis.legend(labels)
+        reward_axis.plot(np.arange(rewards.size), rewards)
+        reward_axis.set_xlabel("step")
+        reward_axis.set_ylabel("reward")
+        reward_axis.grid(True, alpha=0.25)
+        if title is not None:
+            state_axis.set_title(str(title))
+        return axes
+
+    def plot_comparison(self, other, *, axes=None, title=None):
+        """Plot per-step state error against another simulation trace."""
+
+        import matplotlib.pyplot as plt
+
+        report = self.compare(other)
+        first = self.state_history
+        second = other.state_history
+        common = min(first.shape[0], second.shape[0])
+        errors = np.linalg.norm(first[:common] - second[:common], axis=1)
+        if axes is None:
+            _, axes = plt.subplots(figsize=(9, 3))
+        axis = np.asarray(axes, dtype=object).reshape(-1)
+        if axis.size != 1:
+            raise ValueError("axes must contain exactly one Matplotlib axis")
+        axis = axis[0]
+        axis.plot(np.arange(common), errors)
+        axis.set_xlabel("step")
+        axis.set_ylabel("state error")
+        axis.grid(True, alpha=0.25)
+        if title is not None:
+            axis.set_title(str(title))
+        axis.text(
+            0.99,
+            0.95,
+            f"equal={report['equal']}  max={report['max_state_error']:.3g}",
+            transform=axis.transAxes,
+            ha="right",
+            va="top",
+        )
+        return axis
+
+
+def compare_simulation_traces(first, second, *, atol=1e-9, rtol=1e-7):
+    """Return structured numerical and termination differences between traces."""
+
+    if not isinstance(first, Mapping) or not isinstance(second, Mapping):
+        raise TypeError("first and second must be SimulationTrace-compatible mappings")
+    atol = float(atol)
+    rtol = float(rtol)
+    if atol < 0.0 or rtol < 0.0 or not np.isfinite(atol + rtol):
+        raise ValueError("atol and rtol must be non-negative finite values")
+    first_states = np.asarray([item["state"] for item in first["observations"]], dtype=float)
+    second_states = np.asarray([item["state"] for item in second["observations"]], dtype=float)
+    first_rewards = np.asarray(first["rewards"], dtype=float)
+    second_rewards = np.asarray(second["rewards"], dtype=float)
+    if first_states.shape[1:] != second_states.shape[1:]:
+        raise ValueError("trace state dimensions must match")
+    common = min(first_states.shape[0], second_states.shape[0])
+    if common:
+        state_delta = np.abs(first_states[:common] - second_states[:common])
+        tolerance = atol + rtol * np.abs(first_states[:common])
+        axes = tuple(range(1, state_delta.ndim))
+        violations = np.any(state_delta > tolerance, axis=axes)
+        max_state_error = float(np.max(state_delta))
+        first_divergence = int(np.flatnonzero(violations)[0]) if np.any(violations) else None
+    else:
+        max_state_error = 0.0
+        first_divergence = None
+    reward_common = min(first_rewards.size, second_rewards.size)
+    max_reward_error = 0.0
+    if reward_common:
+        max_reward_error = float(np.max(np.abs(first_rewards[:reward_common] - second_rewards[:reward_common])))
+    length_match = first_states.shape[0] == second_states.shape[0] and first_rewards.size == second_rewards.size
+    termination_match = (
+        np.array_equal(np.asarray(first["terminated"], dtype=bool), np.asarray(second["terminated"], dtype=bool))
+        and np.array_equal(np.asarray(first["truncated"], dtype=bool), np.asarray(second["truncated"], dtype=bool))
+    )
+    return BaseResult({
+        "equal": bool(length_match and termination_match and first_divergence is None and max_reward_error <= atol),
+        "length_match": bool(length_match),
+        "termination_match": bool(termination_match),
+        "max_state_error": max_state_error,
+        "max_reward_error": max_reward_error,
+        "first_divergence_index": first_divergence,
+        "n_steps_first": int(first_rewards.size),
+        "n_steps_second": int(second_rewards.size),
+        "digest_first": first.digest() if hasattr(first, "digest") else None,
+        "digest_second": second.digest() if hasattr(second, "digest") else None,
+    })
 
 
 def step_state(state, action, dt=0.1, damping=0.0):
@@ -305,6 +520,56 @@ class RobotSimulation:
         self.gripper = 1.0
         return self.observation(), {"seed": seed, "step": 0, "time": 0.0}
 
+    def snapshot(self):
+        """Capture a portable episode snapshot for branching and replay."""
+
+        objects = []
+        for item in getattr(self.world, "objects", ()):
+            objects.append({
+                "name": item.name,
+                "position": np.asarray(item.position, dtype=float).copy(),
+                "attached": bool(item.attached),
+                "attachment_offset": np.asarray(item._attachment_offset, dtype=float).copy(),
+            })
+        return {
+            "state": self.sim.state.copy(),
+            "n_steps": int(self.n_steps),
+            "time": float(self.time),
+            "gripper": float(self.gripper),
+            "objects": objects,
+        }
+
+    def restore(self, snapshot):
+        """Restore a snapshot produced by :meth:`snapshot`."""
+
+        if not isinstance(snapshot, Mapping):
+            raise TypeError("snapshot must be a mapping returned by snapshot()")
+        state = np.asarray(snapshot.get("state"), dtype=float).reshape(-1)
+        if state.shape != self.sim.state.shape or not np.all(np.isfinite(state)):
+            raise ValueError("snapshot state has an invalid shape or non-finite values")
+        n_steps = int(snapshot.get("n_steps", 0))
+        time_value = float(snapshot.get("time", 0.0))
+        gripper = float(snapshot.get("gripper", 1.0))
+        if n_steps < 0 or time_value < 0.0 or not np.isfinite(time_value) or not np.isfinite(gripper):
+            raise ValueError("snapshot timing and gripper values must be finite and non-negative")
+        by_name = {item.name: item for item in getattr(self.world, "objects", ())}
+        for record in snapshot.get("objects", ()):
+            if record.get("name") not in by_name:
+                raise ValueError(f"snapshot references unknown object {record.get('name')!r}")
+            item = by_name[record["name"]]
+            position = np.asarray(record.get("position"), dtype=float).reshape(-1)
+            offset = np.asarray(record.get("attachment_offset", np.zeros(3)), dtype=float).reshape(-1)
+            if position.shape != (3,) or offset.shape != (3,) or not np.all(np.isfinite(position)) or not np.all(np.isfinite(offset)):
+                raise ValueError("snapshot object positions must be finite 3-vectors")
+            item.position = position.copy()
+            item.attached = bool(record.get("attached", False))
+            item._attachment_offset = offset.copy()
+        self.sim.reset(state)
+        self.n_steps = n_steps
+        self.time = time_value
+        self.gripper = gripper
+        return self.observation()
+
     def step(self, action):
         joint_action, gripper = self._parse_action(action)
         previous_distance = None
@@ -362,11 +627,12 @@ class RobotSimulation:
             infos.append(info)
             if done or cutoff:
                 break
-        return {
+        return SimulationTrace({
+            "actions": actions.copy(),
             "observations": observations,
             "rewards": np.asarray(rewards, dtype=float),
             "terminated": np.asarray(terminated, dtype=bool),
             "truncated": np.asarray(truncated, dtype=bool),
             "infos": infos,
             "reset_info": reset_info,
-        }
+        })

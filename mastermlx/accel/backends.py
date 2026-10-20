@@ -158,7 +158,7 @@ def _import_cython_tree():
 
 
 def _load_cpp_backend():
-    module = _import_cpp_backend() if get_backend() == "auto" else None
+    module = _import_cpp_backend() if get_backend() in {"auto", "cpp"} else None
     return module if _has_api(module, _CPP_API) else None
 
 
@@ -168,17 +168,17 @@ def _load_cython_backend():
 
 
 def _load_cpp_kernels():
-    module = _import_cpp_kernels() if get_backend() == "auto" else None
+    module = _import_cpp_kernels() if get_backend() in {"auto", "cpp"} else None
     return module if _has_api(module, _KERNEL_API) else None
 
 
 def _load_cpp_signal():
-    module = _import_cpp_signal() if get_backend() == "auto" else None
+    module = _import_cpp_signal() if get_backend() in {"auto", "cpp"} else None
     return module if _has_api(module, ("frame_signal", "iir_filter_1d", "online_cusum", "ridge_path")) else None
 
 
 def _load_cpp_ml_kernels():
-    module = _import_cpp_ml_kernels() if get_backend() == "auto" else None
+    module = _import_cpp_ml_kernels() if get_backend() in {"auto", "cpp"} else None
     return module if _has_api(module, _ML_KERNEL_API) else None
 
 
@@ -207,6 +207,10 @@ def get_active_backend():
     preferred = get_backend()
     if preferred == "numpy":
         return "numpy"
+    if preferred == "cpp":
+        if _load_cpp_backend() is None:
+            raise RuntimeError("C++ backend requested but compiled extensions are unavailable")
+        return "cpp"
     cython_mod = _load_cython_backend()
     if preferred == "cython":
         if cython_mod is None:

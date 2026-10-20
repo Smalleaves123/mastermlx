@@ -26,12 +26,17 @@ jobs:
     env:
       CIBW_TEST_COMMAND: >-
         python -c "import mastermlx; from mastermlx.accel import backend_report;
-        report=backend_report(); assert report['cython']; print(mastermlx.__version__)"
+        report=backend_report(); assert report['numpy'];
+        from mastermlx.robotics import robotics_health_report;
+        health=robotics_health_report(); assert health['status'] == 'ready';
+        print(mastermlx.__version__, health['backend']['active'])"
+        && python {project}/scripts/robotics_smoke.py --require-cpp
         && python -m pytest {project}/tests/test_api_compat.py
         {project}/tests/test_lazy_imports.py {project}/tests/test_nn_api.py
         {project}/tests/test_nn_layers_conv_rnn.py
         {project}/tests/test_accel_recurrent_signal.py
-        {project}/tests/test_kernels_and_distance.py -q
+        {project}/tests/test_kernels_and_distance.py
+        {project}/tests/test_robotics_cpp.py -q
 
     steps:
       - uses: actions/checkout@v4

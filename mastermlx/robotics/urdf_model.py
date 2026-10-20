@@ -11,6 +11,8 @@ from ..planning import rrt, rrt_star, smooth
 from .constraints import clip_joint_values, validate_joint_limits
 from .collision import (
     MeshObstacle,
+    batch_path_collision_free,
+    batch_path_collision_summary,
     _path_samples,
     mesh_collision_report,
     path_collision_free,
@@ -416,6 +418,84 @@ class URDFRobotModel:
         return path_collision_summary(
             self,
             joint_path,
+            obstacles,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
+
+    def batch_path_collision_free(
+        self,
+        joint_paths,
+        obstacles=(),
+        *,
+        clearance=0.0,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Check multiple paths, falling back for explicit link meshes."""
+
+        if any(self.chain.link_collisions):
+            return np.asarray(
+                [
+                    self.path_collision_free(
+                        path,
+                        obstacles,
+                        clearance=clearance,
+                        link_radius=link_radius,
+                        interpolation_step=interpolation_step,
+                        occupancy_grid=occupancy_grid,
+                        check_self_collision=check_self_collision,
+                        self_collision_exclusions=self_collision_exclusions,
+                    )
+                    for path in joint_paths
+                ],
+                dtype=bool,
+            )
+        return batch_path_collision_free(
+            self,
+            joint_paths,
+            obstacles,
+            clearance=clearance,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self_collision_exclusions,
+        )
+
+    def batch_path_collision_summary(
+        self,
+        joint_paths,
+        obstacles=(),
+        *,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        occupancy_grid=None,
+        check_self_collision=False,
+        self_collision_exclusions=(),
+    ):
+        """Return per-path collision summaries for a batch of paths."""
+
+        if any(self.chain.link_collisions):
+            free = self.batch_path_collision_free(
+                joint_paths,
+                obstacles,
+                link_radius=link_radius,
+                interpolation_step=interpolation_step,
+                occupancy_grid=occupancy_grid,
+                check_self_collision=check_self_collision,
+                self_collision_exclusions=self_collision_exclusions,
+            )
+            return RobotResult({"collision": ~free, "n_paths": len(free), "free": free})
+        return batch_path_collision_summary(
+            self,
+            joint_paths,
             obstacles,
             link_radius=link_radius,
             interpolation_step=interpolation_step,

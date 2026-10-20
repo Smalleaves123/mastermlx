@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..config import get_backend
-from ._validation import as_matrix, as_square_matrix, as_vector, joseph_covariance
+from ._validation import as_matrix, as_square_matrix, as_vector, joseph_covariance, project_psd
 
 try:
     from ._kalman_ops import kalman_predict as _cy_kalman_predict
@@ -61,7 +61,7 @@ class KalmanFilter:
         if get_backend() != "numpy" and _cy_kalman_predict is not None:
             self.x_, self.P_ = _cy_kalman_predict(self.x_, self.P_, F, Q, B=B, u=u)
             self.x_ = np.asarray(self.x_, dtype=float).reshape(-1, 1)
-            self.P_ = np.asarray(self.P_, dtype=float)
+            self.P_ = project_psd(self.P_)
             self.x_prior_ = self.x_.copy()
             self.P_prior_ = self.P_.copy()
             return self.state, self.P_.copy()
@@ -71,7 +71,7 @@ class KalmanFilter:
             x = x + B @ u.reshape(-1, 1)
 
         P = F @ self.P_ @ F.T + Q
-        P = 0.5 * (P + P.T)
+        P = project_psd(P)
         self.x_prior_ = x
         self.P_prior_ = P
         self.x_ = x
@@ -90,7 +90,7 @@ class KalmanFilter:
         if get_backend() != "numpy" and _cy_kalman_update is not None:
             self.x_, self.P_ = _cy_kalman_update(self.x_, self.P_, z, H, R)
             self.x_ = np.asarray(self.x_, dtype=float).reshape(-1, 1)
-            self.P_ = np.asarray(self.P_, dtype=float)
+            self.P_ = project_psd(self.P_)
             self.x_post_ = self.x_.copy()
             self.P_post_ = self.P_.copy()
             return self.state, self.P_.copy()
@@ -102,7 +102,7 @@ class KalmanFilter:
         PHt = self.P_ @ H.T
         K = np.linalg.solve(S, PHt.T).T
         self.x_ = self.x_ + K @ y
-        self.P_ = joseph_covariance(self.P_, K, H, R)
+        self.P_ = project_psd(joseph_covariance(self.P_, K, H, R))
         self.x_post_ = self.x_.copy()
         self.P_post_ = self.P_.copy()
         return self.state, self.P_.copy()

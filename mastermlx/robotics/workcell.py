@@ -13,6 +13,8 @@ import numpy as np
 from ..base import BaseExperiment
 from ..planning import rrt_star, smooth
 from .collision import (
+    batch_path_collision_free,
+    batch_path_collision_summary,
     path_collision_free,
     path_collision_report,
     path_collision_summary,
@@ -21,7 +23,7 @@ from .collision import (
 from .constraints import validate_joint_limits
 from .model import RobotModel
 from .urdf_model import URDFRobotModel
-from .results import JointTrajectory, RobotResult
+from .results import JointTrajectory, RobotResult, RobotState
 from .trajectory import (
     _constraint_durations,
     _retime_quintic_path_compiled,
@@ -351,6 +353,71 @@ class RobotWorkcell(BaseExperiment):
             self_collision_exclusions=self.self_collision_exclusions,
         )
 
+    def batch_path_collision_free(
+        self,
+        joint_paths,
+        *,
+        clearance=0.0,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        check_self_collision=False,
+    ):
+        """Check many candidate joint paths in one batched collision pass."""
+
+        if isinstance(self.robot, URDFRobotModel):
+            return self.robot.batch_path_collision_free(
+                joint_paths,
+                self.world.obstacles,
+                clearance=clearance,
+                link_radius=link_radius,
+                interpolation_step=interpolation_step,
+                occupancy_grid=self.occupancy_grid,
+                check_self_collision=check_self_collision,
+                self_collision_exclusions=self.self_collision_exclusions,
+            )
+        return batch_path_collision_free(
+            self.robot,
+            joint_paths,
+            self.world.obstacles,
+            clearance=clearance,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=self.occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self.self_collision_exclusions,
+        )
+
+    def batch_path_collision_summary(
+        self,
+        joint_paths,
+        *,
+        link_radius=0.0,
+        interpolation_step=0.05,
+        check_self_collision=False,
+    ):
+        """Return per-path collision summaries for candidate paths."""
+
+        if isinstance(self.robot, URDFRobotModel):
+            return self.robot.batch_path_collision_summary(
+                joint_paths,
+                self.world.obstacles,
+                link_radius=link_radius,
+                interpolation_step=interpolation_step,
+                occupancy_grid=self.occupancy_grid,
+                check_self_collision=check_self_collision,
+                self_collision_exclusions=self.self_collision_exclusions,
+            )
+        return batch_path_collision_summary(
+            self.robot,
+            joint_paths,
+            self.world.obstacles,
+            link_radius=link_radius,
+            interpolation_step=interpolation_step,
+            occupancy_grid=self.occupancy_grid,
+            check_self_collision=check_self_collision,
+            self_collision_exclusions=self.self_collision_exclusions,
+        )
+
     def path_collision_report(
         self,
         joint_path,
@@ -590,9 +657,20 @@ class RobotWorkcell(BaseExperiment):
                 check_self_collision=check_self_collision,
             )
 
+        def edge_batch_free(edges, step):
+            candidate_paths = [np.vstack([start, end]) for start, end in edges]
+            return self.batch_path_collision_free(
+                candidate_paths,
+                clearance=clearance,
+                link_radius=link_radius,
+                interpolation_step=step,
+                check_self_collision=check_self_collision,
+            )
+
         planner_kwargs = dict(rrt_kwargs)
         planner_kwargs.setdefault("collision_step", collision_step)
         planner_kwargs.setdefault("edge_free", edge_free)
+        planner_kwargs.setdefault("edge_batch_free", edge_batch_free)
         planner_kwargs.setdefault("workers", workers)
         planner = str(planner).lower()
         if planner == "rrt":
@@ -1545,17 +1623,35 @@ class RobotWorkcell(BaseExperiment):
         controller="pd",
         mpc_kwargs=None,
         control_limits=None,
+        estimator=None,
+        measurement_noise=0.0,
+        measurement_delay=0,
+        random_state=None,
     ):
-        """Track a trajectory with the legacy PD or optional linear MPC controller."""
+        """Track a trajectory with joint or task-space controllers.
+
+        A mapping may additionally provide ``poses`` with shape
+        ``(n_steps, 4, 4)``.  These poses are used by a task-space controller;
+        joint positions remain the simulation reference and compatibility
+        fallback when no pose sequence is supplied.
+        """
 
         if isinstance(trajectory, Mapping):
             reference = np.asarray(trajectory["position"], dtype=float)
             reference_time = np.asarray(trajectory.get("time"), dtype=float)
             if reference_time.shape != (reference.shape[0],):
                 raise ValueError("trajectory time must have one entry per reference position")
+            pose_reference = trajectory.get("poses")
+            if pose_reference is not None:
+                pose_reference = np.asarray(pose_reference, dtype=float)
+                if pose_reference.shape != (reference.shape[0], 4, 4):
+                    raise ValueError("trajectory poses must have shape (n_steps, 4, 4)")
+                if not np.all(np.isfinite(pose_reference)):
+                    raise ValueError("trajectory poses must contain only finite values")
         else:
             reference = np.asarray(trajectory, dtype=float)
             reference_time = None
+            pose_reference = None
         if reference.ndim != 2 or reference.shape[0] < 1 or reference.shape[1] != self.n_joints:
             raise ValueError("trajectory positions must have shape (n_steps, n_joints)")
         if not np.all(np.isfinite(reference)):
@@ -1626,8 +1722,22 @@ class RobotWorkcell(BaseExperiment):
                     kd=kd,
                     output_limits=output_limits,
                 )
+            elif controller_name in {"task_space_pd", "task-space-pd", "cartesian_pd", "task_space_impedance", "impedance"}:
+                from ..control import TaskSpaceImpedanceController, TaskSpacePDController
+
+                kp, kd = gains
+                output_limits = None
+                if control_limits is not None:
+                    limits = _limits(control_limits, self.n_joints, "control_limits")
+                    output_limits = (-limits, limits)
+                controller_type = (
+                    TaskSpaceImpedanceController
+                    if "impedance" in controller_name
+                    else TaskSpacePDController
+                )
+                controller_impl = controller_type(self.robot, kp=kp, kd=kd, output_limits=output_limits)
             else:
-                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', or a Controller")
+                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'task_space_pd', 'impedance', or a Controller")
         else:
             controller_impl = controller
             controller_name = str(getattr(controller_impl, "name", type(controller_impl).__name__)).lower()
@@ -1642,16 +1752,75 @@ class RobotWorkcell(BaseExperiment):
 
         robot = cast(Any, self.robot)
         sim = SimpleRobotSim(self.robot, state=state, dt=dt, damping=damping)
+        if estimator is not None:
+            if getattr(estimator, "n_joints", self.n_joints) != self.n_joints:
+                raise ValueError("estimator.n_joints must match the workcell robot")
+            if not callable(getattr(estimator, "predict", None)) or not callable(
+                getattr(estimator, "update", None)
+            ):
+                raise TypeError("estimators must define predict(control, dt) and update(measurement)")
+        measurement_noise = np.asarray(measurement_noise, dtype=float)
+        if measurement_noise.ndim == 0:
+            measurement_noise = np.full(self.n_joints, float(measurement_noise))
+        else:
+            measurement_noise = measurement_noise.reshape(-1)
+        if measurement_noise.shape != (self.n_joints,) or not np.all(np.isfinite(measurement_noise)):
+            raise ValueError(f"measurement_noise must be a finite scalar or shape ({self.n_joints},)")
+        if np.any(measurement_noise < 0.0):
+            raise ValueError("measurement_noise must be non-negative")
+        measurement_delay = int(measurement_delay)
+        if measurement_delay < 0:
+            raise ValueError("measurement_delay must be non-negative")
+        rng = np.random.default_rng(random_state)
+
+        def estimated_snapshot(timestamp):
+            if estimator is None:
+                return RobotState(q=sim.q, qd=sim.qd, timestamp=timestamp)
+            snapshot = getattr(estimator, "snapshot", None)
+            if callable(snapshot):
+                return snapshot(timestamp=timestamp)
+            values = np.asarray(estimator.state, dtype=float).reshape(-1)
+            if values.size != 2 * self.n_joints:
+                raise ValueError("estimator.state must contain [q, qd] for the workcell robot")
+            covariance = getattr(estimator, "covariance", None)
+            return RobotState(
+                q=values[: self.n_joints],
+                qd=values[self.n_joints :],
+                timestamp=timestamp,
+                covariance=covariance,
+            )
+
+        task_space = "task_space" in controller_name or "cartesian" in controller_name
+        if task_space:
+            if pose_reference is None:
+                pose_reference = np.asarray([self.robot.fk(q) for q in reference], dtype=float)
+            if reference_time is not None and pose_reference.shape[0] != reference.shape[0]:
+                raise ValueError("trajectory poses and positions must have matching lengths")
+            if reference_time is not None and reference_time.size > 1:
+                # Keep pose interpolation conservative: choose the nearest
+                # supplied rigid transform rather than linearly blending
+                # rotation matrices into an invalid transform.
+                indices = np.searchsorted(reference_time, simulation_time, side="left")
+                indices = np.clip(indices, 0, len(reference_time) - 1)
+                pose_reference = pose_reference[indices]
+            elif pose_reference.shape[0] != reference.shape[0]:
+                raise ValueError("trajectory poses and positions must have matching lengths")
         controller_impl.reset(state=sim.state.copy())
         state_history = [sim.state.copy()]
         pose_history = [sim.pose()]
         control_history = []
+        estimated_history = [] if estimator is not None else None
+        covariance_history = [] if estimator is not None else None
+        measurement_history = [] if estimator is not None else None
+        measurement_queue = []
         command_type = str(getattr(controller_impl, "command_type", "acceleration")).lower()
         if command_type not in {"acceleration", "torque"}:
             raise ValueError("controller command_type must be 'acceleration' or 'torque'")
-        for target in reference:
+        for index, target in enumerate(reference):
+            control_target = pose_reference[index] if task_space else target
+            control_state = estimated_snapshot(simulation_time[index])
             action = _joint_vector(
-                controller_impl.update(target, sim.state.copy(), dt),
+                controller_impl.update(control_target, control_state, dt),
                 self.n_joints,
                 "controller output",
             )
@@ -1679,6 +1848,28 @@ class RobotWorkcell(BaseExperiment):
                 sim.step(acceleration)
             else:
                 sim.step(action)
+            if estimator is not None:
+                estimator_control = action if command_type == "acceleration" else np.zeros(self.n_joints)
+                try:
+                    estimator.predict(estimator_control, dt)
+                except TypeError:
+                    estimator.predict(control=estimator_control, dt=dt)
+                measured_position = sim.q.copy()
+                if np.any(measurement_noise > 0.0):
+                    measured_position += rng.normal(0.0, measurement_noise)
+                measurement_queue.append(measured_position)
+                delayed_index = max(0, len(measurement_queue) - 1 - measurement_delay)
+                estimator_measurement = measurement_queue[delayed_index]
+                try:
+                    estimator.update(estimator_measurement, measurement_type="position")
+                except TypeError:
+                    estimator.update(estimator_measurement)
+                measurement_history.append(estimator_measurement.copy())
+                updated_state = estimated_snapshot(simulation_time[index])
+                estimated_history.append(updated_state.vector.copy())
+                covariance_history.append(
+                    None if updated_state.covariance is None else updated_state.covariance.copy()
+                )
             state_history.append(sim.state.copy())
             pose_history.append(sim.pose())
         states = np.asarray(state_history)
@@ -1686,7 +1877,7 @@ class RobotWorkcell(BaseExperiment):
         controller_status = controller_impl.status()
         actual = states[1:, : self.n_joints]
         joint_error = actual - reference
-        return RobotResult({
+        result = RobotResult({
             "time": simulation_time,
             "reference": reference,
             "states": states,
@@ -1698,6 +1889,14 @@ class RobotWorkcell(BaseExperiment):
             "controller": controller_name,
             "controller_status": controller_status,
         })
+        if estimated_history is not None:
+            result["estimated_states"] = np.asarray(estimated_history)
+            result["estimated_covariances"] = covariance_history
+            result["estimator"] = type(estimator).__name__
+            result["measurements"] = np.asarray(measurement_history)
+            result["measurement_noise"] = measurement_noise.copy()
+            result["measurement_delay"] = measurement_delay
+        return result
 
     def safety_report(
         self,
@@ -1953,6 +2152,26 @@ class RobotWorkcell(BaseExperiment):
         if report["tracking_first_collision_index"] is not None:
             candidates.append(report["tracking_first_collision_index"])
         report["first_violation_index"] = min(candidates) if candidates else None
+        messages = {
+            "invalid_time": "trajectory timestamps must be finite and strictly increasing",
+            "joint_limits": "trajectory contains joint-limit violations",
+            "collision": "trajectory intersects an obstacle",
+            "self_collision": "trajectory contains a self-collision",
+            "clearance": "trajectory clearance is below the requested margin",
+            "motion_limits": "trajectory exceeds velocity, acceleration, or jerk limits",
+            "singularity": "trajectory contains a singular configuration",
+        }
+        report["failure_reason"] = None if not violations else violations[0]
+        report["status"] = "ready" if report["valid"] else "rejected"
+        report["violation_details"] = [
+            {
+                "code": code,
+                "severity": "error",
+                "message": messages[code],
+                "first_index": report["first_violation_index"],
+            }
+            for code in violations
+        ]
         self._store_report(report)
         if raise_on_failure and not report["valid"]:
             raise RuntimeError("trajectory failed safety validation: " + ", ".join(violations))

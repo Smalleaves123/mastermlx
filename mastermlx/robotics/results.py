@@ -2,9 +2,75 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 
 from ..base import BaseResult
+
+
+@dataclass
+class RobotState:
+    """Validated, transport-neutral robot state snapshot."""
+
+    q: np.ndarray
+    qd: np.ndarray
+    qdd: np.ndarray | None = None
+    torque: np.ndarray | None = None
+    pose: np.ndarray | None = None
+    timestamp: float | None = None
+    covariance: np.ndarray | None = None
+
+    def __post_init__(self):
+        self.q = self._vector(self.q, "q")
+        self.qd = self._vector(self.qd, "qd", size=self.q.size)
+        for name in ("qdd", "torque"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, self._vector(value, name, size=self.q.size))
+        if self.pose is not None:
+            self.pose = np.asarray(self.pose, dtype=float)
+            if self.pose.shape != (4, 4) or not np.all(np.isfinite(self.pose)):
+                raise ValueError("pose must be a finite (4, 4) matrix")
+            self.pose = self.pose.copy()
+        if self.timestamp is not None:
+            self.timestamp = float(self.timestamp)
+            if not np.isfinite(self.timestamp):
+                raise ValueError("timestamp must be finite")
+        if self.covariance is not None:
+            self.covariance = np.asarray(self.covariance, dtype=float)
+            expected = (2 * self.q.size, 2 * self.q.size)
+            if self.covariance.shape != expected or not np.all(np.isfinite(self.covariance)):
+                raise ValueError(f"covariance must be finite and have shape {expected}")
+            self.covariance = self.covariance.copy()
+
+    @staticmethod
+    def _vector(value, name, size=None):
+        array = np.asarray(value, dtype=float).reshape(-1)
+        if (size is not None and array.shape != (size,)) or array.size < 1 or not np.all(np.isfinite(array)):
+            expected = "a finite vector" if size is None else f"a finite vector with shape ({size},)"
+            raise ValueError(f"{name} must be {expected}")
+        return array.copy()
+
+    @property
+    def n_joints(self):
+        return int(self.q.size)
+
+    @property
+    def vector(self):
+        return np.concatenate([self.q, self.qd])
+
+    def copy(self, **updates):
+        values = {
+            "q": self.q.copy(), "qd": self.qd.copy(),
+            "qdd": None if self.qdd is None else self.qdd.copy(),
+            "torque": None if self.torque is None else self.torque.copy(),
+            "pose": None if self.pose is None else self.pose.copy(),
+            "timestamp": self.timestamp,
+            "covariance": None if self.covariance is None else self.covariance.copy(),
+        }
+        values.update(updates)
+        return RobotState(**values)
 
 
 class RobotResult(BaseResult):
@@ -98,4 +164,4 @@ class JointTrajectory(RobotResult):
         return float(self["time"][-1] - self["time"][0])
 
 
-__all__ = ["JointTrajectory", "RobotResult"]
+__all__ = ["JointTrajectory", "RobotResult", "RobotState"]

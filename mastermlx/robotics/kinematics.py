@@ -34,7 +34,7 @@ def _load_cpp_kinematics(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._kinematics_cpp")
@@ -48,7 +48,7 @@ def _load_cpp_ik(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._ik_cpp")
@@ -56,8 +56,13 @@ def _load_cpp_ik(backend=None):
         return None
 
 
-def robotics_backend_report() -> dict[str, str | bool]:
-    """Report availability and selection of compiled robotics kernels."""
+def robotics_backend_report() -> dict[str, Any]:
+    """Report robotics backend availability and per-kernel capabilities.
+
+    The report is intentionally JSON-serializable so it can be attached to
+    support tickets, experiment metadata, and wheel smoke-test logs.  The
+    legacy top-level boolean keys remain stable for compatibility.
+    """
 
     requested = get_backend()
     cpp = _load_cpp_kinematics(requested)
@@ -66,6 +71,7 @@ def robotics_backend_report() -> dict[str, str | bool]:
     from .trajectory import _load_cpp_retiming
     from .transforms import _load_cpp_transforms
     from .urdf_parser import _load_cpp_spatial
+    from .occupancy import _load_cpp_occupancy
 
     cpp_collision = _load_cpp_collision(requested)
     cpp_dynamics = _load_cpp_dynamics(requested)
@@ -73,27 +79,54 @@ def robotics_backend_report() -> dict[str, str | bool]:
     cpp_ik = _load_cpp_ik(requested)
     cpp_transforms = _load_cpp_transforms(requested)
     cpp_spatial = _load_cpp_spatial(requested)
+    cpp_occupancy = _load_cpp_occupancy(requested)
     cython = _cy_forward_kinematics_batch_dh is not None
     if requested == "numpy":
         active = "numpy"
-    elif requested == "auto" and cpp is not None:
+    elif requested in {"auto", "cpp"} and cpp is not None:
         active = "cpp"
     elif cython:
         active = "cython"
     else:
         active = "numpy"
+    capabilities = {
+        "kinematics": cpp is not None,
+        "kinematics_combined": cpp is not None
+        and callable(getattr(cpp, "forward_kinematics_and_jacobian_batch_dh", None)),
+        "ik": cpp_ik is not None,
+        "collision": cpp_collision is not None,
+        "collision_broadphase": cpp_collision is not None
+        and callable(getattr(cpp_collision, "chain_collision_free_batch", None)),
+        "collision_details": cpp_collision is not None
+        and callable(getattr(cpp_collision, "chain_collision_details_batch", None)),
+        "self_collision": cpp_collision is not None
+        and callable(getattr(cpp_collision, "chain_self_collision_summary_batch", None)),
+        "dynamics": cpp_dynamics is not None,
+        "retiming": cpp_retiming is not None,
+        "transforms": cpp_transforms is not None,
+        "spatial": cpp_spatial is not None,
+        "occupancy": cpp_occupancy is not None,
+        "occupancy_polyline": cpp_occupancy is not None
+        and callable(getattr(cpp_occupancy, "polyline_samples", None)),
+    }
     return {
         "requested": requested,
         "active": active,
+        "selection_policy": "cpp > cython > numpy (per operation)",
+        "fallback_available": True,
+        "capabilities": capabilities,
+        "compiled_capabilities": tuple(name for name, available in capabilities.items() if available),
         "cpp_kinematics": cpp is not None,
+        "cpp_kinematics_combined": capabilities["kinematics_combined"],
         "cpp_collision": cpp_collision is not None,
         "cpp_dynamics": cpp_dynamics is not None,
-        "cpp_collision_broadphase": cpp_collision is not None
-        and callable(getattr(cpp_collision, "chain_collision_free_batch", None)),
+        "cpp_collision_broadphase": capabilities["collision_broadphase"],
         "cpp_retiming": cpp_retiming is not None,
         "cpp_ik": cpp_ik is not None,
         "cpp_transforms": cpp_transforms is not None,
         "cpp_spatial": cpp_spatial is not None,
+        "cpp_occupancy": cpp_occupancy is not None,
+        "cpp_occupancy_polyline": capabilities["occupancy_polyline"],
         "cython_kinematics": cython,
     }
 
@@ -230,6 +263,20 @@ def _chain_transforms(links, joint_values=None, base=None, tool=None):
 def forward_kinematics(links, joint_values=None, base=None, tool=None, return_all=False):
     """Compute the forward kinematics of a serial chain."""
 
+    if not return_all:
+        normalized, a, alpha, d, theta, joint_type, offset = _pack_links_cached(links)
+        q = np.zeros(len(normalized), dtype=float) if joint_values is None else np.asarray(joint_values, dtype=float).reshape(-1)
+        if q.size != len(normalized):
+            raise ValueError(f"Expected {len(normalized)} joint values, got {q.size}")
+        cpp = _load_cpp_kinematics(get_backend())
+        if cpp is not None and callable(getattr(cpp, "forward_kinematics_batch_dh", None)):
+            return np.asarray(
+                cpp.forward_kinematics_batch_dh(
+                    a, alpha, d, theta, joint_type, offset, np.ascontiguousarray(q)[None, :],
+                    base=base, tool=tool
+                ),
+                dtype=float,
+            )[0]
     T, frames, _ = _chain_transforms(links, joint_values=joint_values, base=base, tool=tool)
     if return_all:
         return T, frames
@@ -275,6 +322,33 @@ def forward_kinematics_batch(links, joint_values, base=None, tool=None):
     )
 
 
+def forward_kinematics_and_jacobian_batch(links, joint_values, base=None, tool=None):
+    """Compute batched end-effector transforms and Jacobians in one traversal.
+
+    The ``auto`` backend uses one C++ chain traversal per sample, avoiding the
+    duplicate FK work incurred when the two batch functions are called
+    separately.  The fallback preserves the same ``(transforms, jacobians)``
+    return contract.
+    """
+
+    links, a, alpha, d, theta, joint_type, offset = _pack_links_cached(links)
+    q = np.asarray(joint_values, dtype=float)
+    if q.ndim != 2 or q.shape[1] != len(links):
+        raise ValueError(f"joint_values must have shape (n_samples, {len(links)})")
+    if not np.all(np.isfinite(q)):
+        raise ValueError("joint_values must contain only finite values")
+    q = np.ascontiguousarray(q)
+    cpp = _load_cpp_kinematics(get_backend())
+    if cpp is not None and callable(getattr(cpp, "forward_kinematics_and_jacobian_batch_dh", None)):
+        transforms, jacobians = cpp.forward_kinematics_and_jacobian_batch_dh(
+            a, alpha, d, theta, joint_type, offset, q, base=base, tool=tool
+        )
+        return np.asarray(transforms, dtype=float), np.asarray(jacobians, dtype=float)
+    return forward_kinematics_batch(links, q, base=base, tool=tool), _geometric_jacobian_batch_packed(
+        a, alpha, d, theta, joint_type, offset, q, base=base, tool=tool
+    )
+
+
 def chain_positions_batch(links, joint_values, base=None, tool=None):
     """Return frame-origin positions for a batch of joint configurations."""
 
@@ -302,6 +376,19 @@ def chain_positions_batch(links, joint_values, base=None, tool=None):
 def chain_positions(links, joint_values=None, base=None, tool=None):
     """Return the position of each chain frame origin, including the base."""
 
+    normalized, a, alpha, d, theta, joint_type, offset = _pack_links_cached(links)
+    q = np.zeros(len(normalized), dtype=float) if joint_values is None else np.asarray(joint_values, dtype=float).reshape(-1)
+    if q.size != len(normalized):
+        raise ValueError(f"Expected {len(normalized)} joint values, got {q.size}")
+    cpp = _load_cpp_kinematics(get_backend())
+    if cpp is not None and callable(getattr(cpp, "chain_positions_batch_dh", None)):
+        return np.asarray(
+            cpp.chain_positions_batch_dh(
+                a, alpha, d, theta, joint_type, offset, np.ascontiguousarray(q)[None, :],
+                base=base, tool=tool
+            ),
+            dtype=float,
+        )[0]
     _, frames, _ = _chain_transforms(links, joint_values=joint_values, base=base, tool=tool)
     return np.stack([frame[:3, 3] for frame in frames], axis=0)
 
@@ -327,6 +414,15 @@ def _forward_kinematics_packed(a, alpha, d, theta, joint_type, offset, q, base=N
 
 
 def _geometric_jacobian_packed(a, alpha, d, theta, joint_type, offset, q, base=None, tool=None):
+    cpp = _load_cpp_kinematics(get_backend())
+    if cpp is not None and callable(getattr(cpp, "geometric_jacobian_batch_dh", None)):
+        return np.asarray(
+            cpp.geometric_jacobian_batch_dh(
+                a, alpha, d, theta, joint_type, offset,
+                np.ascontiguousarray(q)[None, :], base=base, tool=tool
+            ),
+            dtype=float,
+        )[0]
     if get_backend() != "numpy" and _cy_geometric_jacobian_dh is not None:
         return _cy_geometric_jacobian_dh(a, alpha, d, theta, joint_type, offset, q, base=base, tool=tool)
 

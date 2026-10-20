@@ -25,7 +25,7 @@ def _load_cpp_retiming(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._retiming_cpp")

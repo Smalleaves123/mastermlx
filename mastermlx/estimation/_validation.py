@@ -40,3 +40,19 @@ def joseph_covariance(P, gain, H, R):
         + gain @ R @ gain.T
     )
     return 0.5 * (covariance + covariance.T)
+
+
+def project_psd(covariance, *, floor=0.0):
+    """Return a symmetric positive-semidefinite covariance matrix.
+
+    Joseph-form updates are numerically stable but finite precision can still
+    produce tiny negative eigenvalues for highly ill-conditioned covariances.
+    The projection keeps the filter's covariance contract explicit while
+    leaving well-conditioned matrices unchanged up to roundoff.
+    """
+
+    covariance = 0.5 * (np.asarray(covariance, dtype=float) + np.asarray(covariance, dtype=float).T)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    eigenvalues = np.maximum(eigenvalues, float(floor))
+    projected = (eigenvectors * eigenvalues) @ eigenvectors.T
+    return 0.5 * (projected + projected.T)

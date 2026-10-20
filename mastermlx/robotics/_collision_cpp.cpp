@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace py = pybind11;
@@ -15,6 +16,7 @@ namespace py = pybind11;
 using Points = py::array_t<double, py::array::c_style | py::array::forcecast>;
 using Parameters = py::array_t<double, py::array::c_style | py::array::forcecast>;
 using Types = py::array_t<std::int8_t, py::array::c_style | py::array::forcecast>;
+using Indices = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>;
 
 template <typename T>
 static py::array_t<T> details_output(
@@ -730,6 +732,81 @@ static py::tuple chain_collision_details_batch(
         hit_counts, hit_truncated, hit_kinds, hit_indices, hit_obstacles, hit_clearances);
 }
 
+static py::tuple chain_self_collision_summary_batch(
+    Points points_, Indices exclusions_, double link_radius) {
+    const auto& points = points_.request();
+    const auto& exclusions = exclusions_.request();
+    if (points.ndim != 3 || points.shape[0] < 1 || points.shape[1] < 1
+            || points.shape[2] < 2 || points.shape[2] > 3) {
+        throw std::invalid_argument("points must have shape (n_samples, n_points, 2..3)");
+    }
+    if (exclusions.ndim != 2 || exclusions.shape[1] != 2) {
+        throw std::invalid_argument("exclusions must have shape (n_exclusions, 2)");
+    }
+    if (!std::isfinite(link_radius) || link_radius < 0.0) {
+        throw std::invalid_argument("link_radius must be a non-negative finite value");
+    }
+
+    const py::ssize_t samples = points.shape[0];
+    const py::ssize_t n_points = points.shape[1];
+    const py::ssize_t point_dims = points.shape[2];
+    const py::ssize_t n_segments = std::max<py::ssize_t>(0, n_points - 1);
+    const auto* point_data = static_cast<const double*>(points.ptr);
+    const auto* exclusion_data = static_cast<const std::int64_t*>(exclusions.ptr);
+    std::unordered_set<std::uint64_t> excluded;
+    excluded.reserve(static_cast<std::size_t>(exclusions.shape[0]));
+    for (py::ssize_t index = 0; index < exclusions.shape[0]; ++index) {
+        const std::int64_t first = exclusion_data[2 * index];
+        const std::int64_t second = exclusion_data[2 * index + 1];
+        if (first < 0 || second < 0 || first >= n_segments || second >= n_segments) {
+            throw std::invalid_argument("self-collision exclusions must contain valid segment-index pairs");
+        }
+        const auto lower = static_cast<std::uint64_t>(std::min(first, second));
+        const auto upper = static_cast<std::uint64_t>(std::max(first, second));
+        excluded.insert((lower << 32) ^ upper);
+    }
+
+    py::array_t<double> clearances(py::array::ShapeContainer(std::vector<py::ssize_t>{samples}));
+    py::array_t<bool> collisions(py::array::ShapeContainer(std::vector<py::ssize_t>{samples}));
+    auto* clearance_data = static_cast<double*>(clearances.request().ptr);
+    auto* collision_data = static_cast<bool*>(collisions.request().ptr);
+    {
+        py::gil_scoped_release release;
+        parallel_rows(samples, n_segments * n_segments, [&](py::ssize_t begin, py::ssize_t end) {
+            for (py::ssize_t sample = begin; sample < end; ++sample) {
+                double minimum = std::numeric_limits<double>::infinity();
+                bool collision = false;
+                const double* chain = point_data + sample * n_points * point_dims;
+                for (py::ssize_t first = 0; first < n_segments; ++first) {
+                    const double* first_start = chain + first * point_dims;
+                    const double* first_end = first_start + point_dims;
+                    for (py::ssize_t second = first + 2; second < n_segments; ++second) {
+                        const auto key = (static_cast<std::uint64_t>(first) << 32)
+                            ^ static_cast<std::uint64_t>(second);
+                        if (excluded.find(key) != excluded.end()) {
+                            continue;
+                        }
+                        const double* second_start = chain + second * point_dims;
+                        const double* second_end = second_start + point_dims;
+                        const double clearance = segment_distance(
+                            first_start, first_end, second_start, second_end, point_dims)
+                            - 2.0 * link_radius;
+                        if (clearance < minimum) {
+                            minimum = clearance;
+                        }
+                        if (clearance <= 1e-12) {
+                            collision = true;
+                        }
+                    }
+                }
+                clearance_data[sample] = minimum;
+                collision_data[sample] = collision;
+            }
+        });
+    }
+    return py::make_tuple(clearances, collisions);
+}
+
 PYBIND11_MODULE(_collision_cpp, m) {
     m.doc() = "C++ accelerated batched robot collision clearance";
     m.def(
@@ -758,4 +835,7 @@ PYBIND11_MODULE(_collision_cpp, m) {
         py::arg("hit_truncated") = py::none(), py::arg("hit_kind") = py::none(),
         py::arg("hit_index") = py::none(), py::arg("hit_obstacle_index") = py::none(),
         py::arg("hit_clearance") = py::none());
+    m.def(
+        "chain_self_collision_summary_batch", &chain_self_collision_summary_batch,
+        py::arg("points"), py::arg("exclusions"), py::arg("link_radius") = 0.0);
 }

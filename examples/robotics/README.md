@@ -24,6 +24,7 @@ homogeneous poses unless their docstring states otherwise.
 - the standard `RobotSimulation` environment loop
 - lightweight object grasp, transport, and release
 - batch rollout speed and parity comparison
+- reproducible batch task experiments, offline metrics, and JSON/NPZ artifacts
 
 ## Good example stories
 
@@ -44,6 +45,7 @@ python examples/robotics/workcell_planning_demo.py
 python examples/robotics/simulation_loop_demo.py
 python examples/robotics/pick_place_simulation.py
 python examples/robotics/batch_rollout_demo.py
+python examples/robotics/batch_experiment_demo.py
 python examples/robotics/inspection_simulation.py
 python examples/robotics/active_inspection_planning.py
 ```
@@ -51,6 +53,9 @@ python examples/robotics/active_inspection_planning.py
 The high-level workflow demo lives in [`experiment_demo.py`](experiment_demo.py).
 The workcell planning workflow lives in [`workcell_planning_demo.py`](workcell_planning_demo.py).
 The standard simulation loop lives in [`simulation_loop_demo.py`](simulation_loop_demo.py).
+The seeded batch experiment lives in [`batch_experiment_demo.py`](batch_experiment_demo.py)
+and uses the current checkout's unreleased simulation APIs. Add `--output simulation_run`
+to save metrics, packed numerical trajectories, and replayable episode traces.
 The inspection workflow lives in [`inspection_simulation.py`](inspection_simulation.py).
 The active view-selection workflow lives in [`active_inspection_planning.py`](active_inspection_planning.py).
 Plots are written to `examples/outputs/robotics/`.

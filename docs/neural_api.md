@@ -47,8 +47,10 @@ restored = Sequential.load_checkpoint("model.checkpoint")
 mastermlx.set_backend("auto")    # compiled kernels when worthwhile
 mastermlx.set_backend("numpy")   # deterministic fallback
 mastermlx.set_backend("cython")  # require compiled Cython kernels
+mastermlx.set_backend("cpp")     # require compiled C++ kernels
 ```
 
 `backend_report()` reports requested, active, and available capabilities. In
 `auto` mode, small recurrent workloads stay on NumPy to avoid the overhead of
-element-wise compiled loops; explicit `cython` forces the compiled path.
+element-wise compiled loops; explicit `cython` or `cpp` forces the selected
+compiled path when that extension is installed.

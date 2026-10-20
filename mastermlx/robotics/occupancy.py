@@ -2,7 +2,26 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+import importlib
+
 import numpy as np
+
+from ..config import get_backend
+
+
+@lru_cache(maxsize=3)
+def _load_cpp_occupancy(backend=None):
+    """Load the optional C++ voxel query kernel for the auto backend."""
+
+    if backend is None:
+        backend = get_backend()
+    if backend not in {"auto", "cpp"}:
+        return None
+    try:
+        return importlib.import_module("mastermlx.robotics._occupancy_cpp")
+    except ImportError:
+        return None
 
 
 def _points(values, *, allow_empty=False):
@@ -116,7 +135,19 @@ class VoxelOccupancyGrid:
     def mark_occupied(self, points):
         """Mark all in-bounds point-containing voxels as occupied."""
 
-        _, indices, valid = self._world_indices(points)
+        values = _points(points)
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "mark_points", None)):
+            cpp.mark_points(
+                np.ascontiguousarray(values),
+                np.ascontiguousarray(self.lower, dtype=float),
+                np.ascontiguousarray(self.upper, dtype=float),
+                np.ascontiguousarray(self._resolution_array, dtype=float),
+                self.occupied,
+                True,
+            )
+            return self
+        _, indices, valid = self._world_indices(values)
         for index in indices[valid]:
             self.occupied[tuple(index)] = True
         return self
@@ -124,7 +155,19 @@ class VoxelOccupancyGrid:
     def clear_occupied(self, points):
         """Clear all in-bounds point-containing voxels."""
 
-        _, indices, valid = self._world_indices(points)
+        values = _points(points)
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "mark_points", None)):
+            cpp.mark_points(
+                np.ascontiguousarray(values),
+                np.ascontiguousarray(self.lower, dtype=float),
+                np.ascontiguousarray(self.upper, dtype=float),
+                np.ascontiguousarray(self._resolution_array, dtype=float),
+                self.occupied,
+                False,
+            )
+            return self
+        _, indices, valid = self._world_indices(values)
         for index in indices[valid]:
             self.occupied[tuple(index)] = False
         return self
@@ -133,6 +176,19 @@ class VoxelOccupancyGrid:
         """Query occupancy for one or more world points."""
 
         values, indices, valid = self._world_indices(points)
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "point_query", None)):
+            result = np.asarray(
+                cpp.point_query(
+                    np.ascontiguousarray(values),
+                    np.ascontiguousarray(self.lower, dtype=float),
+                    np.ascontiguousarray(self.upper, dtype=float),
+                    np.ascontiguousarray(self._resolution_array, dtype=float),
+                    self.occupied,
+                ),
+                dtype=bool,
+            )
+            return bool(result[0]) if values.shape[0] == 1 else result
         result = np.zeros(values.shape[0], dtype=bool)
         for position, (index, is_valid) in enumerate(zip(indices, valid)):
             if is_valid:
@@ -164,6 +220,20 @@ class VoxelOccupancyGrid:
         radius = float(radius)
         if radius < 0.0 or not np.isfinite(radius):
             raise ValueError("radius must be a non-negative finite value")
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "nearby_query", None)):
+            nearby = np.asarray(
+                cpp.nearby_query(
+                    np.ascontiguousarray(values),
+                    np.ascontiguousarray(self.lower, dtype=float),
+                    np.ascontiguousarray(self.upper, dtype=float),
+                    np.ascontiguousarray(self._resolution_array, dtype=float),
+                    self.occupied,
+                    radius,
+                ),
+                dtype=bool,
+            )
+            return not bool(np.any(nearby))
         return not any(self._nearby_occupied(point, radius) for point in values)
 
     def minimum_clearance(self, points, radius=0.0):
@@ -173,6 +243,18 @@ class VoxelOccupancyGrid:
         radius = float(radius)
         if radius < 0.0 or not np.isfinite(radius):
             raise ValueError("radius must be a non-negative finite value")
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "minimum_clearance", None)):
+            return float(
+                cpp.minimum_clearance(
+                    np.ascontiguousarray(values),
+                    np.ascontiguousarray(self.lower, dtype=float),
+                    np.ascontiguousarray(self.upper, dtype=float),
+                    np.ascontiguousarray(self._resolution_array, dtype=float),
+                    self.occupied,
+                    radius,
+                )
+            )
         occupied_indices = np.argwhere(self.occupied)
         if occupied_indices.size == 0:
             return float("inf")
@@ -192,12 +274,94 @@ class VoxelOccupancyGrid:
         making this suitable for frame polylines returned by a robot model.
         """
 
-        return self.collision_free(self._polyline_samples(points), radius=radius)
+        values = _points(points)
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "polyline_samples", None)):
+            samples = cpp.polyline_samples(
+                np.ascontiguousarray(values),
+                np.ascontiguousarray(self.lower, dtype=float),
+                np.ascontiguousarray(self.upper, dtype=float),
+                np.ascontiguousarray(self._resolution_array, dtype=float),
+                self.occupied,
+            )
+            return self.collision_free(samples, radius=radius)
+        return self.collision_free(self._polyline_samples(values), radius=radius)
 
     def polyline_minimum_clearance(self, points, radius=0.0):
         """Return the conservative minimum clearance along a polyline."""
 
-        return self.minimum_clearance(self._polyline_samples(points), radius=radius)
+        values = _points(points)
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "polyline_samples", None)):
+            samples = cpp.polyline_samples(
+                np.ascontiguousarray(values),
+                np.ascontiguousarray(self.lower, dtype=float),
+                np.ascontiguousarray(self.upper, dtype=float),
+                np.ascontiguousarray(self._resolution_array, dtype=float),
+                self.occupied,
+            )
+            return self.minimum_clearance(samples, radius=radius)
+        return self.minimum_clearance(self._polyline_samples(values), radius=radius)
+
+    def polyline_collision_free_batch(self, points, radius=0.0):
+        """Return collision-free flags for a batch of equal-length polylines."""
+
+        values = np.asarray(points, dtype=float)
+        if values.ndim != 3 or values.shape[0] < 1 or values.shape[1] < 1 or values.shape[2] != 3:
+            raise ValueError("points must have shape (n_polylines, n_points, 3)")
+        if not np.all(np.isfinite(values)):
+            raise ValueError("points must contain only finite values")
+        radius = float(radius)
+        if radius < 0.0 or not np.isfinite(radius):
+            raise ValueError("radius must be a non-negative finite value")
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "polyline_collision_free_batch", None)):
+            return np.asarray(
+                cpp.polyline_collision_free_batch(
+                    np.ascontiguousarray(values.reshape(-1, 3)),
+                    values.shape[1],
+                    np.ascontiguousarray(self.lower, dtype=float),
+                    np.ascontiguousarray(self.upper, dtype=float),
+                    np.ascontiguousarray(self._resolution_array, dtype=float),
+                    self.occupied,
+                    radius,
+                ),
+                dtype=bool,
+            )
+        return np.asarray(
+            [self.polyline_collision_free(polyline, radius=radius) for polyline in values],
+            dtype=bool,
+        )
+
+    def polyline_minimum_clearance_batch(self, points, radius=0.0):
+        """Return conservative minimum clearances for equal-length polylines."""
+
+        values = np.asarray(points, dtype=float)
+        if values.ndim != 3 or values.shape[0] < 1 or values.shape[1] < 1 or values.shape[2] != 3:
+            raise ValueError("points must have shape (n_polylines, n_points, 3)")
+        if not np.all(np.isfinite(values)):
+            raise ValueError("points must contain only finite values")
+        radius = float(radius)
+        if radius < 0.0 or not np.isfinite(radius):
+            raise ValueError("radius must be a non-negative finite value")
+        cpp = _load_cpp_occupancy(get_backend())
+        if cpp is not None and callable(getattr(cpp, "polyline_minimum_clearance_batch", None)):
+            return np.asarray(
+                cpp.polyline_minimum_clearance_batch(
+                    np.ascontiguousarray(values.reshape(-1, 3)),
+                    values.shape[1],
+                    np.ascontiguousarray(self.lower, dtype=float),
+                    np.ascontiguousarray(self.upper, dtype=float),
+                    np.ascontiguousarray(self._resolution_array, dtype=float),
+                    self.occupied,
+                    radius,
+                ),
+                dtype=float,
+            )
+        return np.asarray(
+            [self.polyline_minimum_clearance(polyline, radius=radius) for polyline in values],
+            dtype=float,
+        )
 
     def _polyline_samples(self, points):
         values = _points(points)

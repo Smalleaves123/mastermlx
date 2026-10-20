@@ -27,7 +27,7 @@ def _load_cpp_transforms(backend=None):
 
     if backend is None:
         backend = get_backend()
-    if backend != "auto":
+    if backend not in {"auto", "cpp"}:
         return None
     try:
         return importlib.import_module("mastermlx.robotics._transforms_cpp")
@@ -185,9 +185,18 @@ def invert_transform(T):
 
 
 def compose_transform(*transforms):
+    if not transforms:
+        return np.eye(4, dtype=float)
+    values = np.asarray(transforms, dtype=float)
+    if values.ndim != 3 or values.shape[1:] != (4, 4) or not np.all(np.isfinite(values)):
+        raise ValueError("Expected one or more finite transforms with shape (4, 4)")
+    cpp = _load_cpp_transforms(get_backend())
+    if cpp is not None and callable(getattr(cpp, "compose_transform_batch", None)):
+        return np.asarray(
+            cpp.compose_transform_batch(np.ascontiguousarray(values[None, ...]))[0], dtype=float
+        )
     T = np.eye(4, dtype=float)
-    for transform in transforms:
-        Ti = np.asarray(transform, dtype=float)
+    for Ti in values:
         if Ti.shape != (4, 4):
             raise ValueError(f"Expected a 4x4 transform, got {Ti.shape}")
         T = T @ Ti

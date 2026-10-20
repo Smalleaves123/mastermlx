@@ -4,7 +4,7 @@ import os
 import warnings
 
 
-_VALID_BACKENDS = {"auto", "numpy", "cython"}
+_VALID_BACKENDS = {"auto", "numpy", "cython", "cpp"}
 _backend = os.environ.get("MASTERML_BACKEND", "auto").lower()
 if _backend not in _VALID_BACKENDS:
     warnings.warn(
@@ -20,7 +20,7 @@ def set_backend(name: str):
     global _backend
     name = str(name).lower()
     if name not in _VALID_BACKENDS:
-        raise ValueError("backend must be one of: auto, numpy, cython")
+        raise ValueError("backend must be one of: auto, numpy, cython, cpp")
     _backend = name
 
 

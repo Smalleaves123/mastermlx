@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..config import get_backend
-from ._validation import as_matrix, as_square_matrix, as_vector, joseph_covariance
+from ._validation import as_matrix, as_square_matrix, as_vector, joseph_covariance, project_psd
 
 try:
     from ._kalman_ops import kalman_predict_covariance as _cy_kalman_predict_covariance
@@ -50,15 +50,15 @@ class ExtendedKalmanFilter:
         F = as_square_matrix(F, "F_jac", size=state_size)
         if get_backend() != "numpy" and _cy_kalman_predict_covariance is not None:
             self.x_ = x_pred
-            self.P_ = np.asarray(
+            self.P_ = project_psd(np.asarray(
                 _cy_kalman_predict_covariance(self.P_, F, self.Q_),
                 dtype=float,
-            )
+            ))
             self.x_prior_ = self.x_.copy()
             self.P_prior_ = self.P_.copy()
             return self.state, self.P_.copy()
         P_pred = F @ self.P_ @ F.T + self.Q_
-        P_pred = 0.5 * (P_pred + P_pred.T)
+        P_pred = project_psd(P_pred)
         self.x_ = x_pred
         self.P_ = P_pred
         self.x_prior_ = x_pred.copy()
@@ -89,7 +89,7 @@ class ExtendedKalmanFilter:
             innovation = z - z_pred
             self.x_, self.P_ = _cy_kalman_update_innovation(self.x_, self.P_, innovation, H, R)
             self.x_ = np.asarray(self.x_, dtype=float).reshape(-1, 1)
-            self.P_ = np.asarray(self.P_, dtype=float)
+            self.P_ = project_psd(self.P_)
             self.x_post_ = self.x_.copy()
             self.P_post_ = self.P_.copy()
             return self.state, self.P_.copy()
@@ -99,7 +99,7 @@ class ExtendedKalmanFilter:
         PHt = self.P_ @ H.T
         K = np.linalg.solve(S, PHt.T).T
         self.x_ = self.x_ + K @ y
-        self.P_ = joseph_covariance(self.P_, K, H, R)
+        self.P_ = project_psd(joseph_covariance(self.P_, K, H, R))
         self.x_post_ = self.x_.copy()
         self.P_post_ = self.P_.copy()
         return self.state, self.P_.copy()
