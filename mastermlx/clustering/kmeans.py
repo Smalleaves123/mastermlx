@@ -15,7 +15,11 @@ def _squared_euclidean_distances(X, centers):
 
 
 class KMeans(BaseEstimator):
-    """K-means clustering with k-means++ initialization."""
+    """K-means clustering with k-means++ initialization.
+
+    When fewer distinct sample positions exist than requested clusters,
+    centers may repeat and fewer non-empty clusters may be returned.
+    """
 
     def __init__(self, n_clusters=8, init="kmeans++", n_init=10, max_iter=300, tol=1e-4, random_state=None):
         self.n_clusters = int(n_clusters)
@@ -46,7 +50,13 @@ class KMeans(BaseEstimator):
         closest_dist_sq = _squared_euclidean_distances(X, centers[:1]).ravel()
 
         for i in range(1, self.n_clusters):
-            probs = closest_dist_sq / np.sum(closest_dist_sq)
+            total_distance = np.sum(closest_dist_sq)
+            if total_distance == 0.0:
+                # Every distinct position is already covered. Repeated centers
+                # are unavoidable when n_clusters exceeds the unique row count.
+                centers[i:] = X[rng.integers(0, n_samples, size=self.n_clusters - i)]
+                break
+            probs = closest_dist_sq / total_distance
             idx = int(rng.choice(n_samples, p=probs))
             centers[i] = X[idx]
             dist_sq = _squared_euclidean_distances(X, centers[i : i + 1]).ravel()
