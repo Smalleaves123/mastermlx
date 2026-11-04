@@ -53,7 +53,12 @@ class DecisionTreeClassifier(BaseEstimator):
 
     def _best_split(self, X, y):
         from ..accel.backends import best_split_classifier
-        result = best_split_classifier(X.astype(float), y.astype(np.int64), self.min_samples_leaf)
+        # Native split search requires int64 class IDs, not integer-cast labels.
+        # Keep original labels in leaves for prediction and checkpoint compatibility.
+        _, encoded_y = np.unique(y, return_inverse=True)
+        result = best_split_classifier(
+            X.astype(float), encoded_y.astype(np.int64), self.min_samples_leaf
+        )
         if result is not None and result[0] is not None:
             return result
 
