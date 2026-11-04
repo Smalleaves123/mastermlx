@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Corrected histogram tree leaf constraints to count samples independently of
+  Hessian sums in NumPy and C++, retaining a separate Newton-denominator guard.
+- Encoded decision-tree class labels losslessly for native split search while
+  retaining original labels in leaves, including strings and fractional labels.
+- Made k-means++ initialization handle constant data and fewer unique rows
+  than requested clusters without NaN probabilities, with seeded determinism.
+- Added cross-backend semantic ML regressions and an optional scikit-learn
+  reference check, beyond backend-to-backend numerical parity.
 - Added a versioned robotics numerical contract, per-kernel capability report,
   deployment health check, and release-wheel robotics smoke test.
 - Added an explicit `cpp` backend selection alongside `auto`, `cython`, and
