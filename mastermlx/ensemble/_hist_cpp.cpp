@@ -57,20 +57,29 @@ public:
 
             std::vector<double> hist_g(max_bin, 0.0);
             std::vector<double> hist_h(max_bin, 0.0);
+            std::vector<int> hist_count(max_bin, 0);
             for (int index : indices) {
                 const int bin = static_cast<int>(X_[index * n_features_ + feature]);
                 hist_g[bin] += g_[index];
                 hist_h[bin] += h_[index];
+                ++hist_count[bin];
             }
 
             double left_g = 0.0;
             double left_h = 0.0;
+            int left_count = 0;
             for (int bin = 0; bin < max_bin - 1; ++bin) {
                 left_g += hist_g[bin];
                 left_h += hist_h[bin];
+                left_count += hist_count[bin];
                 const double right_g = g_sum - left_g;
                 const double right_h = h_sum - left_h;
-                if (left_h < min_leaf_ || right_h < min_leaf_) {
+                if (left_count < min_leaf_ ||
+                    static_cast<int>(indices.size()) - left_count < min_leaf_) {
+                    continue;
+                }
+                // Guard Newton denominators independently of leaf sample counts.
+                if (left_h < 1e-12 || right_h < 1e-12) {
                     continue;
                 }
                 const double gain =

@@ -162,18 +162,26 @@ class _HistTree:
             # Build histogram of gradient sums per bin
             hist_g = np.zeros(max_bin, dtype=float)
             hist_h = np.zeros(max_bin, dtype=float)
+            hist_count = np.zeros(max_bin, dtype=np.int64)
             for k, idx in enumerate(indices):
                 b = col[k]
                 hist_g[b] += g[idx]
                 hist_h[b] += h[idx]
+                hist_count[b] += 1
 
             left_g, left_h = 0.0, 0.0
+            left_count = 0
             for b in range(max_bin - 1):
                 left_g += hist_g[b]
                 left_h += hist_h[b]
+                left_count += hist_count[b]
                 right_g = g_sum - left_g
                 right_h = h_sum - left_h
-                if left_h < self.min_samples_leaf or right_h < self.min_samples_leaf:
+                if left_count < self.min_samples_leaf or n - left_count < self.min_samples_leaf:
+                    continue
+                # Newton denominators need a separate numerical safeguard;
+                # Hessian sums are not sample counts (e.g. binary h <= 0.25).
+                if left_h < 1e-12 or right_h < 1e-12:
                     continue
                 gain = (left_g * left_g) / (left_h + self.l2_reg) + \
                        (right_g * right_g) / (right_h + self.l2_reg) - \
