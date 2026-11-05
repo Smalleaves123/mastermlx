@@ -116,3 +116,52 @@ def test_chi_square_cdf_matches_scipy(value, degrees_of_freedom):
         rtol=1e-11,
         atol=1e-13,
     )
+
+
+@pytest.mark.parametrize("backend", ["numpy", "auto"])
+@pytest.mark.parametrize("labels", [
+    np.array(["low"] * 4 + ["high"] * 4),
+    np.array([0.1] * 4 + [0.9] * 4),
+])
+def test_tree_predictions_match_sklearn_for_noninteger_labels(backend, labels):
+    from sklearn.tree import DecisionTreeClassifier as ReferenceTree
+    from mastermlx import get_backend, set_backend
+    from mastermlx.trees import DecisionTreeClassifier
+
+    X = np.arange(8.0).reshape(-1, 1)
+    previous = get_backend()
+    try:
+        set_backend(backend)
+        ours = DecisionTreeClassifier(max_depth=1, min_samples_split=4, min_samples_leaf=2)
+        ours.fit(X, labels)
+        reference = ReferenceTree(max_depth=1, min_samples_split=4, min_samples_leaf=2)
+        classes, encoded = np.unique(labels, return_inverse=True)
+        reference.fit(X, encoded)
+        np.testing.assert_array_equal(ours.predict(X), classes[reference.predict(X)])
+        np.testing.assert_array_equal(ours.classes_, classes)
+    finally:
+        set_backend(previous)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "auto"])
+def test_roc_auc_with_tied_scores_matches_sklearn(backend):
+    from sklearn.metrics import roc_auc_score as reference_auc
+    from mastermlx import get_backend, set_backend
+    from mastermlx.utils.metrics import roc_auc_score
+
+    labels = np.array([0, 1, 0, 1, 1, 0, 1, 0])
+    scores = np.array([0.1, 0.5, 0.5, 0.5, 0.9, 0.9, 0.2, 0.2])
+    previous = get_backend()
+    try:
+        set_backend(backend)
+        assert roc_auc_score(labels, scores) == pytest.approx(reference_auc(labels, scores))
+    finally:
+        set_backend(previous)
+
+
+def test_standard_scaler_constant_feature_matches_sklearn():
+    X = np.array([[1.0, 5.0], [2.0, 5.0], [4.0, 5.0]])
+    ours = StandardScaler().fit(X)
+    reference = SklearnStandardScaler().fit(X)
+    np.testing.assert_allclose(ours.scale_, reference.scale_)
+    np.testing.assert_allclose(ours.transform(X), reference.transform(X))
