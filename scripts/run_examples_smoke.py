@@ -17,6 +17,7 @@ EXAMPLES = (
     "examples/bandits/bandit_comparison.py",
     "examples/rl/q_learning_demo.py",
     "examples/tabular/readiness_demo.py",
+    "examples/tabular/end_to_end.py",
     "examples/classification/compare_models.py",
     "examples/signal/fourier_demo.py",
 )
