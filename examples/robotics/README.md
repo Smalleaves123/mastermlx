@@ -3,13 +3,26 @@
 This folder contains copy-and-run robotics and simulation demos for
 `mastermlx.robotics` and `mastermlx.sim`.
 
-The examples target `mastermlx` 0.1.15. Run them from the repository root so
+Run the examples from the repository root so
 relative URDF and output paths resolve consistently.
 
 The core pattern is model/state input, an explicit planner or controller call,
 and a structured result/report. Kinematics use joint vectors with shape
 `(n_joints,)`; trajectories use `(n_steps, n_joints)`. Spatial APIs use 4x4
 homogeneous poses unless their docstring states otherwise.
+
+## Differential IK near full extension
+
+Run `python -m examples.robotics.differential_ik_demo` from the repository
+root with Matplotlib installed. The [demo](differential_ik_demo.py) writes
+`examples/outputs/robotics/differential_ik.png`. It evaluates independent
+configurations of two 1 m links with shoulder angle −θ/2 and elbow angle θ.
+The tip lies at x = 2 cos(θ/2), so the magnitude of its outward speed is
+sin(θ/2) times the absolute elbow rate for 0° ≤ θ ≤ 90°. A 0.50 rad/s joint
+limit permits 0.10 m/s only at angles of about 23.1° and above. At full
+extension, the velocity Jacobian has no outward direction.
+
+See [solver options and report fields](../../docs/robotics_3d.md#differential-inverse-kinematics).
 
 ## Intended demos
 

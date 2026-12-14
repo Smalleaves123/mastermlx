@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed zero-damping differential IK on rank-deficient DH and URDF arms.
+  Added batched solves, optional joint rate limits and velocity diagnostics,
+  and single-configuration kinematic metrics for spatial URDF models.
 - Added ConformalClassifier for probability-based prediction sets, and
   CVPlusRegressor and JackknifePlusRegressor for cross-fitted intervals.
 - Added ConformalRegressor for split conformal prediction intervals, including

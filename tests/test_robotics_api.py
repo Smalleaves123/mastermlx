@@ -152,3 +152,67 @@ def test_robot_results_support_mapping_and_attribute_access(tmp_path):
     assert result.duration > 0.0
     assert report["workcell"] == report.workcell
     assert workcell.export_artifacts(tmp_path, result)["trajectory_csv"].is_file()
+
+
+def test_zero_damping_at_full_extension_returns_minimum_norm_and_residual():
+    robot = _robot()
+    # J maps qd to [0, 2*qd[0]+qd[1], 0]. The requested x component is unreachable.
+    report = robot.differential_ik(
+        [0, 0], [0.2, 0.1, 0], translational=True, damping=0, return_report=True,
+    )
+    np.testing.assert_allclose(report.joint_velocity, [0.04, 0.02], atol=1e-14)
+    np.testing.assert_allclose(report.achieved_velocity, [0, 0.1, 0], atol=1e-14)
+    assert report.singular is True and report.rank == 1
+    assert report.residual_norm == pytest.approx(0.2)
+    assert report.limited is False and report.velocity_scale == 1
+    assert np.isinf(report.condition_number)
+
+
+@pytest.mark.parametrize("damping", [0, 1e-12, 0.05])
+@pytest.mark.parametrize("translational", [True, False])
+def test_batch_ik_matches_augmented_least_squares(damping, translational):
+    robot = _robot()
+    q = np.array([[.2, -.4], [0, 0], [.3, .6]])
+    n = 3 if translational else 6
+    v = np.random.default_rng(1).normal(size=(3, n))
+    actual = robot.differential_ik_batch(q, v, damping=damping, translational=translational)
+    for i, (row, task) in enumerate(zip(q, v)):
+        j = robot.jacobian(row)[:n]
+        if damping:
+            # A direct augmented solve can lose accuracy at almost zero damping
+            # when a task is rank deficient. Use the known null space there.
+            if i == 1 and translational:
+                expected = task[1] * np.array([2., 1.]) / (5 + damping**2)
+            else:
+                a = np.vstack((j, damping * np.eye(2)))
+                expected = np.linalg.lstsq(a, np.r_[task, 0., 0.], rcond=None)[0]
+        else:
+            expected = np.linalg.lstsq(j, task, rcond=None)[0]
+        np.testing.assert_allclose(actual[i], expected, atol=1e-10)
+
+
+def test_batch_ik_limits_preserve_twist_direction_and_scale_per_row():
+    robot = _robot()
+    q = np.array([[.2, -.4], [.2, -.4]])
+    original = np.array([[1., -2.], [.1, -.2]])
+    v = robot.end_effector_velocity_batch(q, original)
+    report = robot.differential_ik_batch(q, v, damping=0, velocity_limits=[.8, .5], return_report=True)
+    np.testing.assert_allclose(report.velocity_scale, [.25, 1])
+    np.testing.assert_array_equal(report.limited, [True, False])
+    np.testing.assert_allclose(report.joint_velocity, original * [[.25], [1.]])
+    np.testing.assert_allclose(report.achieved_velocity, v * [[.25], [1.]], atol=1e-14)
+    np.testing.assert_allclose(report.residual_norm, [np.linalg.norm(v[0]) * .75, 0], atol=1e-14)
+    single = robot.differential_ik(q[0], v[0], damping=0, velocity_limits=.5, return_report=True)
+    np.testing.assert_allclose(single.joint_velocity, report.joint_velocity[0])
+    assert single.limited is True
+
+
+@pytest.mark.parametrize("invalid", [0, -1, np.nan, np.inf, [1], [1, 0], [[1, 1]]])
+def test_ik_rejects_invalid_limits(invalid):
+    with pytest.raises(ValueError, match="velocity_limits"):
+        _robot().differential_ik([0, 0], [0, 0, 0], translational=True, velocity_limits=invalid)
+
+
+def test_batch_ik_never_broadcasts_one_task_over_multiple_rows():
+    with pytest.raises(ValueError, match="task_velocity"):
+        _robot().differential_ik_batch([[0, 0], [0, 0]], [0, 1, 0], translational=True)

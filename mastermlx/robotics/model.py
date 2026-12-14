@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import _differential
 from .kinematics import (
     DHLink,
     chain_positions,
@@ -33,7 +34,6 @@ from .collision import (
     path_collision_free,
     path_collision_summary,
 )
-from .results import RobotResult
 from .urdf_parser import parse_urdf, urdf_to_dh_chain
 from .visualizer import plot_chain
 
@@ -430,108 +430,38 @@ class RobotModel:
         return jacobian @ qd
 
     def differential_ik(
-        self,
-        joint_values,
-        task_velocity,
-        *,
-        damping=1e-4,
-        translational=False,
+        self, joint_values, task_velocity, *, damping=1e-4, translational=False,
+        velocity_limits=None, return_report=False,
     ):
-        """Return joint velocities for a desired end-effector velocity.
+        """Solve for joint rates using a damped SVD or minimum-norm inverse at zero damping.
 
-        A damped least-squares inverse of the geometric Jacobian is used. With
-        ``translational=True``, ``task_velocity`` is a 3-vector; otherwise it
-        is a 6-vector containing linear and angular velocity.
+        Request XYZ linear velocity with translational=True, otherwise XYZ
+        followed by angular XYZ. Positive scalar or per-joint velocity_limits
+        uniformly slow the solution. Set return_report for achieved velocity,
+        residual norm, scaling and singularity diagnostics.
         """
+        return _differential.differential_ik(
+            self.jacobian(joint_values), task_velocity, damping, translational,
+            velocity_limits, return_report,
+        )
 
-        q = self.validate_joint_values(joint_values, check_limits=self.joint_limits is not None)
-        velocity = np.asarray(task_velocity, dtype=float).reshape(-1)
-        expected = 3 if translational else 6
-        if velocity.size != expected:
-            raise ValueError(f"task_velocity must contain {expected} values")
-        if not np.all(np.isfinite(velocity)):
-            raise ValueError("task_velocity must contain only finite values")
-        damping = float(damping)
-        if not np.isfinite(damping) or damping < 0.0:
-            raise ValueError("damping must be finite and non-negative")
-
-        jacobian = self.jacobian(q)
-        if translational:
-            jacobian = jacobian[:3]
-        gram = jacobian @ jacobian.T
-        regularized = gram + (damping**2) * np.eye(gram.shape[0], dtype=float)
-        return jacobian.T @ np.linalg.solve(regularized, velocity)
+    def differential_ik_batch(
+        self, joint_values, task_velocity, *, damping=1e-4, translational=False,
+        velocity_limits=None, return_report=False,
+    ):
+        """Solve one velocity task per configuration, with independent scaling per row."""
+        return _differential.differential_ik(
+            self.jacobian_batch(joint_values), task_velocity, damping, translational,
+            velocity_limits, return_report,
+        )
 
     def kinematic_metrics(self, joint_values=None, *, translational=False, threshold=1e-8):
-        """Return singularity and dexterity diagnostics at a configuration.
-
-        ``translational=True`` evaluates only the linear part of the Jacobian,
-        which is usually the useful metric for planar TCP positioning.  The
-        returned singular values are ordered from largest to smallest.
-        """
-
-        threshold = float(threshold)
-        if not np.isfinite(threshold) or threshold <= 0.0:
-            raise ValueError("threshold must be a positive finite value")
-        jacobian = self.jacobian(joint_values)
-        if translational:
-            jacobian = jacobian[:3]
-        singular_values = np.linalg.svd(jacobian, compute_uv=False)
-        scale = float(singular_values[0]) if singular_values.size else 0.0
-        effective_threshold = threshold * max(1.0, scale)
-        rank = int(np.count_nonzero(singular_values > effective_threshold))
-        full_rank = min(jacobian.shape)
-        smallest = float(singular_values[-1]) if singular_values.size else 0.0
-        condition_number = float("inf") if smallest <= effective_threshold else scale / smallest
-        return RobotResult({
-            "singular_values": singular_values,
-            "rank": rank,
-            "full_rank": full_rank,
-            "singular": rank < full_rank,
-            "condition_number": condition_number,
-            "manipulability": float(np.prod(singular_values)) if singular_values.size else 0.0,
-            "translational": bool(translational),
-        })
+        """Return rank, descending singular values, condition number and manipulability."""
+        return _differential.kinematic_metrics(self.jacobian(joint_values), translational, threshold)
 
     def kinematic_metrics_batch(self, joint_values, *, translational=False, threshold=1e-8):
-        """Return singularity and dexterity diagnostics for configurations.
-
-        The Jacobian batch uses the selected compiled backend, while the SVD
-        reduction stays in NumPy for parity with :meth:`kinematic_metrics`.
-        """
-
-        threshold = float(threshold)
-        if not np.isfinite(threshold) or threshold <= 0.0:
-            raise ValueError("threshold must be a positive finite value")
-        values = self.validate_joint_values(
-            joint_values, batch=True, check_limits=self.joint_limits is not None
-        )
-        jacobian = self.jacobian_batch(values)
-        if translational:
-            jacobian = jacobian[:, :3, :]
-        singular_values = np.linalg.svd(jacobian, compute_uv=False)
-        scale = singular_values[:, 0] if singular_values.shape[1] else np.zeros(values.shape[0])
-        effective_threshold = threshold * np.maximum(1.0, scale)
-        rank = np.count_nonzero(singular_values > effective_threshold[:, None], axis=1)
-        full_rank = min(jacobian.shape[1:])
-        smallest = singular_values[:, -1] if singular_values.shape[1] else np.zeros(values.shape[0])
-        condition_number = np.divide(
-            scale,
-            smallest,
-            out=np.full(values.shape[0], np.inf, dtype=float),
-            where=smallest > effective_threshold,
-        )
-        return RobotResult({
-            "singular_values": singular_values,
-            "rank": rank.astype(int),
-            "full_rank": full_rank,
-            "singular": rank < full_rank,
-            "condition_number": condition_number,
-            "manipulability": np.prod(singular_values, axis=1)
-            if singular_values.shape[1]
-            else np.zeros(values.shape[0]),
-            "translational": bool(translational),
-        })
+        """Evaluate singularity and dexterity for a batch using the selected Jacobian backend."""
+        return _differential.kinematic_metrics(self.jacobian_batch(joint_values), translational, threshold)
 
     def ik(self, target, joint_values=None, **kwargs):
         if joint_values is not None:

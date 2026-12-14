@@ -233,3 +233,21 @@ def test_spatial_urdf_rejects_documented_unsupported_joint_types(joint_type):
 
     with pytest.raises(ValueError, match="not supported"):
         URDFRobotModel.from_urdf(xml)
+
+
+def test_spatial_velocity_ik_matches_fk_derivative_and_single_metrics():
+    robot = URDFRobotModel.from_urdf(_spatial_urdf())
+    q = np.array([[.25, -.3, .12], [.35, -.2, .18]])
+    qd = np.array([[.3, -.2, .05], [-.1, .1, .03]])
+    eps = 1e-6
+    velocity = (robot.fk_batch(q + eps * qd)[:, :3, 3] - robot.fk_batch(q - eps * qd)[:, :3, 3]) / (2 * eps)
+    report = robot.differential_ik_batch(q, velocity, translational=True, damping=0, return_report=True)
+    np.testing.assert_allclose(report.joint_velocity, qd, atol=1e-7)
+    np.testing.assert_allclose(report.achieved_velocity, velocity, atol=1e-10)
+    for i, row in enumerate(q):
+        metrics = robot.kinematic_metrics(row, translational=True)
+        np.testing.assert_allclose(metrics.singular_values, report.singular_values[i])
+        assert metrics.condition_number == pytest.approx(report.condition_number[i])
+        np.testing.assert_allclose(robot.differential_ik(row, velocity[i], translational=True, damping=0), qd[i], atol=1e-7)
+    with pytest.raises(ValueError, match="task_velocity"):
+        robot.differential_ik(q[0], [np.nan, 0, 0], translational=True)

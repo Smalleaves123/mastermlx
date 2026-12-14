@@ -212,3 +212,46 @@ tracking = workcell.simulate_tracking(
 The result contains the controller name, simulated states, controls, poses,
 and per-step joint error. MPC control limits are expanded across the complete
 prediction horizon before solving the box-constrained quadratic problem.
+
+## Differential inverse kinematics
+
+Both `RobotModel` and `URDFRobotModel` map desired end-effector velocities
+to joint rates. The default result remains a NumPy array. For a 3D linear
+task use `translational=True`. Otherwise supply six world-frame components
+in linear XYZ (m/s), angular XYZ (rad/s) order.
+
+```python
+from mastermlx.robotics import DHLink, RobotModel
+
+robot = RobotModel.from_dh([DHLink(a=1, alpha=0, d=0, theta=0) for _ in range(2)])
+report = robot.differential_ik(
+    [0, 0], [0.2, 0.1, 0], translational=True, damping=0,
+    velocity_limits=[0.5, 0.5], return_report=True,
+)
+print(report.joint_velocity)     # [0.04, 0.02] rad/s
+print(report.achieved_velocity)  # [0, 0.1, 0] m/s
+print(report.residual_norm)      # 0.2 m/s
+```
+
+The straight arm can move tangentially but cannot generate the requested
+outward velocity. At zero damping the solver returns the minimum-norm
+least-squares solution via a numerical pseudoinverse. Positive damping
+(default 1e-4) attenuates small singular directions using the gain
+σ / (σ² + damping²). The zero-damping cutoff uses machine precision.
+The diagnostic `singular` flag uses the more conservative rank threshold
+of `kinematic_metrics` (1e-8 times the larger of 1 and the largest singular
+value). Rank is relative to the smaller Jacobian dimension. Check
+`residual_norm` for unreachable requests even if the rank is full.
+For six-component tasks the residual is an unweighted Euclidean norm
+combining linear and angular components.
+
+An optional positive scalar or vector of joint speed limits (rad/s for
+revolute joints and m/s for prismatic joints) uniformly scales joint rates
+to preserve the achieved twist direction. The report includes
+`velocity_scale`, `limited`, and the singularity metrics. This instantaneous
+calculation does not check future joint positions, acceleration or collisions.
+
+For `differential_ik_batch`, pass joint positions of shape (N, joints) and
+velocities of shape (N, 3) or (N, 6). Each row is solved and scaled
+independently with the same limits. See the
+[two-link sweep](../examples/robotics/differential_ik_demo.py).
