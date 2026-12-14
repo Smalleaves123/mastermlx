@@ -1,6 +1,6 @@
-# mastermlx 0.1.15 Examples and Tutorials
+# mastermlx Examples and Tutorials
 
-This directory is the copy-and-run learning path for `mastermlx` 0.1.15. It
+This directory is the copy-and-run learning path for `mastermlx`. It
 covers the common estimator contract, supervised and unsupervised learning,
 NLP, probabilistic models, bandits, reinforcement learning, signal processing,
 and robotics workflows.
@@ -13,13 +13,13 @@ For a task-oriented list of public classes and functions, start with the
 Install the released package for examples that do not create plots:
 
 ```bash
-python -m pip install "mastermlx==0.1.15"
+python -m pip install "mastermlx"
 ```
 
 Install plotting dependencies as well:
 
 ```bash
-python -m pip install "mastermlx[viz]==0.1.15"
+python -m pip install "mastermlx[viz]"
 ```
 
 When working from a source checkout, run this from the repository root so the
@@ -96,6 +96,7 @@ for a complete split, fit, predict, and evaluation workflow.
 | Probabilistic ML | [`probabilistic/probabilistic_models.py`](probabilistic/probabilistic_models.py) | GP uncertainty and discriminant LDA | No |
 | Bandits | [`bandits/bandit_comparison.py`](bandits/bandit_comparison.py) | Epsilon-greedy, UCB, Thompson sampling | No |
 | Reinforcement learning | [`rl/q_learning_demo.py`](rl/q_learning_demo.py) | GridWorld training and greedy evaluation | No |
+| End-to-end classification | [`tabular/end_to_end.py`](tabular/end_to_end.py) | Evaluation on independent samples and bundle round trip | No |
 | Tabular readiness | [`tabular/readiness_demo.py`](tabular/readiness_demo.py) | Contracts, quality, and drift checks | No |
 | Signal processing | [`signal/README.md`](signal/README.md) | Fourier, streaming, monitoring, health | Mixed |
 | Robotics | [`robotics/README.md`](robotics/README.md) | Kinematics, planning, simulation, workcells | Mixed |

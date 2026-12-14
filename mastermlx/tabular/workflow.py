@@ -2,27 +2,28 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import numpy as np
 from typing import Any
 
 from ..base import BaseExperiment, BaseReport, BaseResult, ModelBundle
 from ..data.contract import DataContract
-from ..data.evaluation import EvaluationReport
+from ..data.evaluation import EvaluationReport, _as_array, _resolve_cv
 from ..data.inspection import (
+    _score_estimator,
     partial_dependence as compute_partial_dependence,
     permutation_importance as compute_permutation_importance,
 )
 from ..data.search import GridSearchCV, RandomizedSearchCV
 from ..data.cv import KFold
 from ..data.drift import drift_report
-from ..data.model_selection import cross_val_score
+from ..data.model_selection import _split_cv, cross_val_score
 from ..data.quality import quality_report
 from ..math_tools.calibration import brier_score, expected_calibration_error, maximum_calibration_error
 from ..preprocessing import AutoPreprocessor, Pipeline as PreprocessingPipeline
 from ..utils.estimator import clone
-from ..utils.metrics import accuracy, mean_absolute_error, r2_score, root_mean_squared_error
+from ..utils.metrics import accuracy, mean_absolute_error, mean_squared_error, r2_score, root_mean_squared_error
 
 
 def _normalize_steps(preprocessing):
@@ -149,6 +150,8 @@ class TabularExperiment(BaseExperiment):
             self.searcher_ = None
             return self
 
+        if groups is not None:
+            searcher.cv = _resolve_cv(self.cv, self.task, len(y), groups, self.random_state)
         self.searcher_ = searcher
         self.searcher_.fit(X, y, groups=groups)
         self.best_estimator_ = self.searcher_.best_estimator_
@@ -182,11 +185,16 @@ class TabularExperiment(BaseExperiment):
         return best.score(self._validate_input(X), y)
 
     def cv_score(self, X, y, groups=None):
-        """Return cross-validated scores for the configured workflow."""
+        """Refit the selected configuration in each fold, without repeating search.
 
-        self._require_fitted()
+        Use nested_cv_report to evaluate the search procedure itself.
+        """
+
+        pipe = self._require_fitted()
         self._validate_input(X)
         cv = self.cv
+        if groups is not None:
+            cv = _resolve_cv(cv, self.task, len(y), groups, self.random_state)
         if cv is None:
             n_splits = min(5, np.asarray(X).shape[0])
             if n_splits < 2:
@@ -196,10 +204,52 @@ class TabularExperiment(BaseExperiment):
                 shuffle=True,
                 random_state=0 if self.random_state is None else self.random_state,
             )
-        pipe = _build_pipeline(clone(self.model), self.preprocessing)
         scores = cross_val_score(pipe, X, y, cv=cv, scoring=self.scoring, groups=groups)
         self.cv_scores_ = np.asarray(scores, dtype=float)
         return self.cv_scores_
+
+    def nested_cv_report(self, X, y, *, outer_cv=5, groups=None):
+        """Run a fresh inner search per outer fold without changing this experiment.
+
+        The configured cv controls inner splits. Integer split counts use
+        GroupKFold when groups are supplied. Explicit splitters take precedence.
+        """
+        if not self.refit or self.search is None or (self.search == "grid" and self.param_grid is None):
+            raise ValueError("nested evaluation requires a configured search with refit enabled")
+        if isinstance(self.scoring, (list, tuple, dict)):
+            raise ValueError("nested evaluation requires a single scoring metric")
+        table = X
+        X, y, groups = _as_array(X, y, groups)
+        seed = 0 if self.random_state is None else self.random_state
+        splitter = _resolve_cv(outer_cv, self.task, len(y), groups, seed)
+        folds = []
+        for train, test in _split_cv(splitter, X, y, groups):
+            if np.intersect1d(np.arange(len(y))[train], np.arange(len(y))[test]).size:
+                raise ValueError("outer training and test samples overlap")
+            fold = copy(self)
+            fold.data_contract = deepcopy(self.data_contract)
+            fold.cv = deepcopy(self.cv)
+            # Preserve column names for contracts on dataframe inputs.
+            train_X = table.iloc[train] if hasattr(table, "iloc") else X[train]
+            test_X = table.iloc[test] if hasattr(table, "iloc") else X[test]
+            fold.fit(train_X, y[train], groups=None if groups is None else groups[train])
+            score = _score_estimator(fold, test_X, y[test], self.scoring)
+            folds.append({
+                "train_size": len(y[train]),
+                "test_size": len(y[test]),
+                "best_params": fold.best_params_,
+                "inner_score": fold.best_score_,
+                "outer_score": score,
+            })
+        if not folds:
+            raise ValueError("outer_cv produced no folds")
+        scores = np.asarray([fold["outer_score"] for fold in folds])
+        return BaseReport({
+            "folds": folds,
+            "scores": scores,
+            "mean_score": float(scores.mean()),
+            "std_score": float(scores.std()),
+        })
 
     def evaluation_report(
         self,
@@ -492,15 +542,42 @@ class DataReadinessReport(BaseExperiment):
         return self._store_report(report)
 
 
-def compare_tabular_models(models, X, y, preprocessing=None, cv=None, scoring=None, task="classification"):
-    """Fit several tabular candidates and return a simple leaderboard."""
+class _SharedSplits:
+    """Replay the same partitions for every candidate, even for stateful splitters."""
+
+    def __init__(self, splitter, X, y, groups):
+        self.folds = [
+            (np.array(train, copy=True), np.array(test, copy=True))
+            for train, test in _split_cv(splitter, np.asarray(X), np.asarray(y), groups)
+        ]
+
+    def split(self, X, y=None, groups=None):
+        return iter(self.folds)
+
+
+def compare_tabular_models(
+    models, X, y, preprocessing=None, cv=None, scoring=None, task="classification",
+    *, groups=None, greater_is_better=None,
+):
+    """Rank candidates by mean CV score. Raw mae, mse and rmse default to minimization.
+
+    Other metrics (including negative losses) default to maximization.
+    For a callable returning a loss, set greater_is_better=False.
+    """
+    losses = {"mae": mean_absolute_error, "mse": mean_squared_error, "rmse": root_mean_squared_error}
+    loss = losses.get(scoring) if isinstance(scoring, str) else None
+    if greater_is_better is None:
+        greater_is_better = loss is None
+    if loss is not None:
+        scoring = loss
 
     if not models:
         raise ValueError("models must be non-empty")
 
+    shared_cv = _SharedSplits(cv, X, y, groups) if hasattr(cv, "split") else cv
     leaderboard = []
     best_name = None
-    best_score = -np.inf
+    best_score = -np.inf if greater_is_better else np.inf
     best_experiment = None
 
     for name, model in models:
@@ -508,21 +585,25 @@ def compare_tabular_models(models, X, y, preprocessing=None, cv=None, scoring=No
             model=model,
             preprocessing=preprocessing,
             search=None,
-            cv=cv,
+            cv=shared_cv,
             scoring=scoring,
             task=task,
         )
-        experiment.fit(X, y)
-        scores = experiment.cv_score(X, y)
+        experiment.fit(X, y, groups=groups)
+        scores = experiment.cv_score(X, y, groups=groups)
+        experiment.cv = cv
         score = float(np.mean(scores))
         experiment.best_score_ = score
         leaderboard.append((name, float(score)))
-        if score > best_score:
+        if not np.isfinite(score):
+            raise ValueError(f"Non-finite cross-validation score for {name}")
+        better = score > best_score if greater_is_better else score < best_score
+        if better:
             best_score = float(score)
             best_name = name
             best_experiment = experiment
 
-    leaderboard.sort(key=lambda item: item[1], reverse=True)
+    leaderboard.sort(key=lambda item: item[1], reverse=greater_is_better)
     return BaseResult({
         "leaderboard": leaderboard,
         "best_name": best_name,

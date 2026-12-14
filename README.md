@@ -7,7 +7,7 @@ It gives you a broad set of classic ML algorithms, math utilities, and optional 
 
 - Clean top-level API
 - 80+ algorithms for classification, regression, clustering, decomposition, NLP, RL, and bandits
-- 110+ math tools for metrics, kernels, statistics, distance functions, and time series
+- 120+ math tools for metrics, kernels, statistics, distance functions, and time series
 - Data quality, schema, drift, and explicit tabular data-contract checks
 - Unified OOF/CV evaluation reports with bootstrap uncertainty and learning curves
 - Online tabular learning with incremental updates, sliding windows, drift alerts, and delayed labels

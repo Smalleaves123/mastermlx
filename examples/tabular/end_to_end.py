@@ -11,11 +11,10 @@ from mastermlx.tabular import DataReadinessReport, TabularExperiment
 
 def main():
     rng = np.random.default_rng(42)
-    # Repeat a small synthetic population to keep this demonstration drift-free.
-    X = np.tile(rng.uniform(0.0, 1.0, size=(30, 2)), (4, 1))
+    X = rng.uniform(0.0, 1.0, size=(1000, 2))
     y = (X[:, 0] + 0.3 * X[:, 1] > 0.65).astype(int)
-    X_train, X_test = X[:90], X[90:]
-    y_train, y_test = y[:90], y[90:]
+    X_train, X_test = X[:800], X[800:]
+    y_train, y_test = y[:800], y[800:]
     contract = DataContract(rules={
         "x0": {"kind": "numeric", "min": 0.0, "max": 1.0},
         "x1": {"kind": "numeric", "min": 0.0, "max": 1.0},

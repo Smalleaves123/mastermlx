@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tabular CV now refits the selected pipeline. Added nested search evaluation,
+  grouped integer splits, and common folds and loss-aware ordering for tabular
+  leaderboards. The end-to-end example now uses independent test rows.
+
 - Corrected histogram tree leaf constraints to count samples independently of
   Hessian sums in NumPy and C++, retaining a separate Newton-denominator guard.
 - Encoded decision-tree class labels losslessly for native split search while

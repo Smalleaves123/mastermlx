@@ -1,7 +1,7 @@
 # Tabular Readiness Tutorial
 
 [`readiness_demo.py`](readiness_demo.py) shows the business-facing readiness
-workflow in 0.1.15:
+workflow:
 
 ```bash
 python examples/tabular/readiness_demo.py
@@ -37,9 +37,9 @@ permutation importance, and saves and reloads a model bundle for inference.
 python examples/tabular/end_to_end.py
 ```
 
-The example repeats a small synthetic population so the incoming data stays
-within the readiness check's reference distribution. Its held-out rows therefore
-repeat training inputs: the reported accuracy illustrates the API and is not
-an estimate of real-world generalization. Use an independent test set and
-review any readiness warnings in a real project. The bundle is stored in a
-temporary directory; change the destination if you want to keep it.
+The example draws 800 training rows and 200 independent test rows from the
+same synthetic distribution with a fixed seed. Only the training rows are used
+for cross-validation and fitting. The reported accuracy describes this simple
+synthetic task. The bundle is written to a temporary directory.
+
+For hyperparameter selection, see the [nested evaluation guide](../../docs/workflows.md#evaluating-tabular-model-selection).
