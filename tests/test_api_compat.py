@@ -18,7 +18,7 @@ PUBLIC_PACKAGES = (
     "control", "estimation", "linear_models", "math_tools", "graphs",
     "optimize", "planning", "manifold", "neighbors", "neural_net", "nlp",
     "probabilistic", "rl", "preprocessing", "selection", "semi_supervised",
-    "signal", "tabular", "robotics", "svm", "trees", "variational", "viz",
+    "signal", "tabular", "robotics", "svm", "trees", "uncertainty", "variational", "viz",
     "vision", "clustering",
 )
 

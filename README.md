@@ -9,6 +9,7 @@ It gives you a broad set of classic ML algorithms, math utilities, and optional 
 - 80+ algorithms for classification, regression, clustering, decomposition, NLP, RL, and bandits
 - 120+ math tools for metrics, kernels, statistics, distance functions, and time series
 - Data quality, schema, drift, and explicit tabular data-contract checks
+- [Split conformal regression intervals](examples/regression/README.md#split-conformal-prediction-intervals) with empirical coverage and width reports
 - Unified OOF/CV evaluation reports with bootstrap uncertainty and learning curves
 - Online tabular learning with incremental updates, sliding windows, drift alerts, and delayed labels
 - Optional C++ and Cython backends for speed-critical paths

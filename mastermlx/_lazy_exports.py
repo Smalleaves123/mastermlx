@@ -528,10 +528,6 @@ _PACKAGE_EXPORTS = {
         "inverse_kinematics_batch",
         "inverse_dynamics_batch",
         "robotics_backend_report",
-        "ROBOTICS_API_CONTRACT_VERSION",
-        "assert_robotics_ready",
-        "robotics_api_contract",
-        "robotics_health_report",
         "joint_limit_violation",
         "joint_trajectory",
         "plan_joint_path",
@@ -596,7 +592,11 @@ _PACKAGE_EXPORTS = {
         "urdf_to_dh_chain",
         "validate_joint_limits",
         "unskew",
-        "compare_robot_models"
+        "compare_robot_models",
+        "ROBOTICS_API_CONTRACT_VERSION",
+        "assert_robotics_ready",
+        "robotics_api_contract",
+        "robotics_health_report"
     ],
     "mastermlx.selection": [
         "RFE",
@@ -820,6 +820,9 @@ _PACKAGE_EXPORTS = {
         "RandomForestClassifier",
         "RandomForestRegressor"
     ],
+    "mastermlx.uncertainty": [
+        "ConformalRegressor"
+    ],
     "mastermlx.variational": [
         "BayesianGaussianMixture",
         "BayesGMM",
@@ -889,6 +892,7 @@ _BINDING_ORDER = [
     "mastermlx.robotics",
     "mastermlx.svm",
     "mastermlx.trees",
+    "mastermlx.uncertainty",
     "mastermlx.variational",
     "mastermlx.viz",
     "mastermlx.vision",
@@ -928,6 +932,7 @@ _PUBLIC_EXPORT_ORDER = [
     "mastermlx.robotics",
     "mastermlx.svm",
     "mastermlx.trees",
+    "mastermlx.uncertainty",
     "mastermlx.variational",
     "mastermlx.viz",
     "mastermlx.vision",
@@ -975,6 +980,7 @@ _PUBLIC_SUBMODULES = [
     "svm",
     "tabular",
     "trees",
+    "uncertainty",
     "utils",
     "variational",
     "vision",

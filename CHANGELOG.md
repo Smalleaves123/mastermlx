@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added ConformalRegressor for split conformal prediction intervals, including
+  finite-sample rank correction and held-out coverage and width reports.
 - Tabular CV now refits the selected pipeline. Added nested search evaluation,
   grouped integer splits, and common folds and loss-aware ordering for tabular
   leaderboards. The end-to-end example now uses independent test rows.

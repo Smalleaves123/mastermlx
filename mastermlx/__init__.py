@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from .svm import *  # noqa: F401,F403
     from .tabular import *  # noqa: F401,F403
     from .trees import *  # noqa: F401,F403
+    from .uncertainty import *  # noqa: F401,F403
     from .variational import *  # noqa: F401,F403
     from .vision import *  # noqa: F401,F403
     from .viz import *  # noqa: F401,F403
