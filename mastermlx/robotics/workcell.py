@@ -1623,6 +1623,8 @@ class RobotWorkcell(BaseExperiment):
         controller="pd",
         mpc_kwargs=None,
         control_limits=None,
+        contact=None,
+        admittance=None,
         estimator=None,
         measurement_noise=0.0,
         measurement_delay=0,
@@ -1633,7 +1635,9 @@ class RobotWorkcell(BaseExperiment):
         A mapping may additionally provide ``poses`` with shape
         ``(n_steps, 4, 4)``.  These poses are used by a task-space controller;
         joint positions remain the simulation reference and compatibility
-        fallback when no pose sequence is supplied.
+        fallback when no pose sequence is supplied. A PlaneContact can
+        load the tool of a torque-controlled robot. CartesianAdmittance
+        optionally shifts the operational-space reference in response.
         """
 
         if isinstance(trajectory, Mapping):
@@ -1817,8 +1821,40 @@ class RobotWorkcell(BaseExperiment):
         command_type = str(getattr(controller_impl, "command_type", "acceleration")).lower()
         if command_type not in {"acceleration", "torque"}:
             raise ValueError("controller command_type must be 'acceleration' or 'torque'")
+        if contact is not None:
+            from ..sim.contact import PlaneContact
+
+            if not isinstance(contact, PlaneContact) or command_type != "torque":
+                raise ValueError("contact requires a PlaneContact and a torque controller")
+            contact_force = np.empty((len(reference), 3))
+            normal_force = np.empty(len(reference))
+            penetration = np.empty(len(reference))
+            contact_torque = np.empty_like(reference)
+        if admittance is not None:
+            from ..control import CartesianAdmittance
+
+            if contact is None or not isinstance(controller_impl, OperationalSpaceController):
+                raise ValueError("admittance requires contact and operational-space control")
+            if not isinstance(admittance, CartesianAdmittance):
+                raise TypeError("admittance must be a CartesianAdmittance")
+            admittance.reset()
+            offsets = np.empty((len(reference), 3))
+            offset_limited = np.empty_like(offsets, dtype=bool)
         for index, target in enumerate(reference):
             control_target = pose_reference[index] if pose_reference is not None else target
+            if contact is not None:
+                linear = robot.jacobian(sim.q)[:3]
+                sample = contact.evaluate(pose_history[-1][:3, 3], linear @ sim.qd)
+                contact_force[index] = sample.force
+                normal_force[index] = sample.normal_force
+                penetration[index] = sample.penetration
+                contact_torque[index] = linear.T @ sample.force
+                if admittance is not None:
+                    response = admittance.update(sample.force, dt)
+                    offsets[index] = response.offset
+                    offset_limited[index] = response.limited
+                    control_target = control_target.copy()
+                    control_target[:3, 3] += response.offset
             control_state = estimated_snapshot(simulation_time[index])
             action = _joint_vector(
                 controller_impl.update(control_target, control_state, dt),
@@ -1827,12 +1863,14 @@ class RobotWorkcell(BaseExperiment):
             )
             control_history.append(action)
             if command_type == "torque":
+                # The environment acts after actuator saturation.
+                effort = action if contact is None else action + contact_torque[index]
                 gravity = getattr(controller_impl, "gravity", (0.0, 0.0, -9.81))
                 if callable(getattr(robot, "forward_dynamics_batch", None)):
                     acceleration = robot.forward_dynamics_batch(
                         sim.q[None, :],
                         sim.qd[None, :],
-                        action[None, :],
+                        effort[None, :],
                         gravity=gravity,
                         include_coriolis=True,
                     )[0]
@@ -1840,7 +1878,7 @@ class RobotWorkcell(BaseExperiment):
                     acceleration = robot.forward_dynamics(
                         sim.q,
                         sim.qd,
-                        action,
+                        effort,
                         gravity=gravity,
                         include_coriolis=True,
                     )
@@ -1897,6 +1935,12 @@ class RobotWorkcell(BaseExperiment):
                     _orientation_error(actual_pose, target_pose)
                     for actual_pose, target_pose in zip(pose_history[1:], pose_reference)
                 ])
+        if contact is not None:
+            result.update(contact_force=contact_force, normal_force=normal_force,
+                          penetration=penetration, contact_torque=contact_torque)
+        if admittance is not None:
+            result.update(admittance_offset=offsets, offset_limited=offset_limited,
+                          compliant_position_error=result["position_error"] - offsets)
         if estimator is not None:
             result["estimated_states"] = np.asarray(estimated_history)
             result["estimated_covariances"] = covariance_history

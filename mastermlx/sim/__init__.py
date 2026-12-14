@@ -1,5 +1,6 @@
 """Minimal simulation helpers for robotics and control demos."""
 
+from .contact import PlaneContact
 from ..robotics.collision import BoxObstacle, CapsuleObstacle, SphereObstacle
 from .core import (
     RobotSimulation,
@@ -16,6 +17,7 @@ from .batch import BatchSimulationResult, RobotSimulationBatch
 from .metrics import SimulationMetrics
 
 __all__ = [
+    "PlaneContact",
     "BoxObstacle",
     "BatchSimulationResult",
     "CapsuleObstacle",

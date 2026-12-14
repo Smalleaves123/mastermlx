@@ -58,6 +58,7 @@ _PACKAGE_EXPORTS = {
         "VariationalGaussianMixture"
     ],
     "mastermlx.control": [
+        "CartesianAdmittance",
         "DiscreteLQR",
         "Controller",
         "ControllerStatus",

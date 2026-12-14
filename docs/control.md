@@ -153,3 +153,59 @@ damping or insufficient degrees of freedom prevent exact tracking.
 Controller status reports pre-command error magnitudes. Workcell results
 report the post-step position difference in metres and rotation angle in
 radians. See the [six-axis URDF example](../examples/robotics/pose_tracking_demo.py).
+
+## Contact and Cartesian admittance
+
+Use a torque-controlled workcell to model a point on the tool interacting
+with an infinite plane. The plane normal points toward free space. All
+positions, velocities and forces are expressed in world axes.
+
+```python
+from mastermlx import CartesianAdmittance, OperationalSpaceController, RobotWorkcell
+from mastermlx.sim import PlaneContact
+
+surface = PlaneContact(
+    point=[0, 0, 0], normal=[0, 1, 0], stiffness=2000, damping=25, friction=0.0,
+)
+response = CartesianAdmittance(
+    mass=1.5, damping=45, stiffness=250, max_offset=[0, 0.04, 0],
+)
+controller = OperationalSpaceController(robot, kp=900, kd=60, gravity=(0, -9.81, 0))
+run = RobotWorkcell(robot).simulate_tracking(
+    trajectory, controller=controller, state=initial_state, dt=0.0025,
+    contact=surface, admittance=response,
+)
+```
+
+The contact model computes a repulsive load from penetration times stiffness
+minus outward speed times damping, clipped at zero. Positive separation means
+zero force. Sliding friction opposes tangential velocity. Its magnitude
+increases linearly up to the Coulomb limit at `slip_speed` (m/s). This
+regularization does not model sticking. Only the tool origin participates.
+Link collisions, distributed contact and contact moments are outside this model.
+
+The simulator maps the external tool force through the linear Jacobian
+transpose and adds it to the actuator command after torque clipping.
+Omit `admittance` to keep the original position target under the same load.
+With either operational-space task, admittance updates only the translation.
+The displacement x relative to the nominal target follows M x″ + D x′ + K x = F
+using backward Euler, independently on each axis. M, D and K accept scalars
+or XYZ vectors in kg, N·s/m and N/m. Each nonnegative `max_offset` component
+limits absolute displacement in metres. Set it to zero to lock an axis.
+A positive stiffness and damping allow an offset to decay after unloading.
+The workcell resets the response at the start of each run. Standalone callers
+can use `response.update(force, dt)` and `response.reset()`.
+
+| Trace | Meaning |
+| --- | --- |
+| `contact_force`, `normal_force` | Pre-step XYZ force on the tool and scalar normal load in N |
+| `penetration` | Pre-step depth in m |
+| `controls`, `contact_torque` | Separate actuator and environment efforts in N·m or N |
+| `admittance_offset`, `offset_limited` | Applied XYZ target shift in m and per-axis clipping flags |
+| `position_error`, `compliant_position_error` | Post-step actual position minus nominal and shifted targets, respectively |
+
+Contact is sampled from the simulated state. The workcell advances the
+physical joints with semi-implicit Euler. Very stiff contacts can destabilize
+this discrete loop. Reduce the integration step and check convergence when
+changing inertias, contact parameters or controller gains. The example does
+not regulate to a prescribed contact force.

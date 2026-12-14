@@ -1,5 +1,6 @@
 """Control tools for robotics and dynamical systems."""
 
+from .admittance import CartesianAdmittance
 from .pid import PIDController
 from .controller import (
     Controller,
@@ -16,6 +17,7 @@ from .mpc import LinearMPC, control_backend_report, iLQR, rollout_dynamics, roll
 from .safety import SafetyMonitor, SafetyReport
 
 __all__ = [
+    "CartesianAdmittance",
     "DiscreteLQR",
     "Controller",
     "ControllerStatus",

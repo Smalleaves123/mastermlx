@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added XYZ admittance, unilateral tool contact with sliding friction, and
+  workcell traces of contact loads and compliant reference offsets.
 - Added opt-in six-axis operational-space pose tracking, shortest-arc
   orientation interpolation, and angular error reporting for workcell simulations.
 - Added Cartesian position tracking with inertia-weighted torque control,
