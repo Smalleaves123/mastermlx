@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added ConformalClassifier for probability-based prediction sets, and
+  CVPlusRegressor and JackknifePlusRegressor for cross-fitted intervals.
 - Added ConformalRegressor for split conformal prediction intervals, including
   finite-sample rank correction and held-out coverage and width reports.
 - Tabular CV now refits the selected pipeline. Added nested search evaluation,

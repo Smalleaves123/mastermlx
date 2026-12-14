@@ -76,3 +76,40 @@ model, the target applies to marginal coverage of future outcomes. Coverage
 on a particular test set or subgroup can be lower. Distribution drift and
 time dependence can invalidate the assumption. Use `score` for point
 prediction R² and `interval_report` for interval quality.
+
+## CV+ and Jackknife+ intervals
+
+Run `python -m examples.regression.plus_intervals` from the repository root
+to compare [both methods](plus_intervals.py) on the same independent test
+rows. Both use the training data for out-of-fold calibration during fit.
+Keep the test data separate, and put learned preprocessing inside the
+estimator pipeline so each fold fits its own transformations.
+
+```python
+from mastermlx import CVPlusRegressor, JackknifePlusRegressor, LinearRegression
+
+model = CVPlusRegressor(LinearRegression(), coverage=0.9, cv=5, random_state=42)
+model.fit(X_train, y_train)
+point, lower, upper = model.predict_interval(X_test, batch_size=128)
+print(model.interval_report(X_test, y_test).as_dict(json_safe=True))
+```
+
+For each training row i, let rᵢ be its absolute held-out residual and pᵢ
+the prediction for a new input from the model that excluded row i. With
+n training rows and k = `ceil((n + 1) * coverage)`, use the (n + 1 − k)-th
+smallest value of pᵢ − rᵢ and the k-th smallest value of pᵢ + rᵢ. Supported
+nominal coverage starts at 0.5 and requires k ≤ n. A separate full-data
+fit provides point predictions, which can lie outside the paired interval.
+
+CV+ stores one model per shuffled fold plus the full fit. For small datasets,
+`JackknifePlusRegressor(LinearRegression(), coverage=0.9)` instead leaves
+out each training row in turn and stores n + 1 models. Batching limits the
+two temporary candidate arrays to roughly 16 × n × batch_size bytes.
+It does not reduce storage for fitted models.
+
+Treat coverage as a nominal level. Theoretical bounds for these methods
+can be weaker than the nominal level even with exchangeable observations
+and a symmetric learning algorithm. For example, the standard Jackknife+
+lower bound at nominal 90% is 80%. The fixed example has only 80 training
+rows and can fall below 90% on its test set. Review both observed coverage
+and mean width. Shuffled folds are unsuitable for forecasting.

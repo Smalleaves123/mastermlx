@@ -821,7 +821,10 @@ _PACKAGE_EXPORTS = {
         "RandomForestRegressor"
     ],
     "mastermlx.uncertainty": [
-        "ConformalRegressor"
+        "ConformalClassifier",
+        "ConformalRegressor",
+        "CVPlusRegressor",
+        "JackknifePlusRegressor"
     ],
     "mastermlx.variational": [
         "BayesianGaussianMixture",

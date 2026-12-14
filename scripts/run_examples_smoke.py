@@ -14,6 +14,8 @@ EXAMPLES = (
     "examples/quickstart/basic_ml.py",
     "examples/regression/regression_pipeline.py",
     "examples/regression/conformal_intervals.py",
+    "examples/regression/plus_intervals.py",
+    "examples/classification/conformal_sets.py",
     "examples/probabilistic/probabilistic_models.py",
     "examples/bandits/bandit_comparison.py",
     "examples/rl/q_learning_demo.py",
