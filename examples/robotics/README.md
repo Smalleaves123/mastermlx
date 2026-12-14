@@ -109,3 +109,14 @@ The simulation contract is documented in
 [`docs/robotics_simulation.md`](../../docs/robotics_simulation.md).
 The task-oriented [`0.1.15 API guide`](../API_REFERENCE.md#robotics-planning-control-and-simulation)
 links the robotics, planning, control, and simulation surfaces.
+
+## Six-axis pose tracking
+
+Run `python -m examples.robotics.pose_tracking_demo` with Matplotlib installed.
+The [example](pose_tracking_demo.py) builds a six-revolute-joint URDF arm
+and tracks a fixed tool pose for two seconds with gravity enabled. The
+plot at `examples/outputs/robotics/pose_tracking.png` shows the arm in its
+initial and final configurations, tool coordinate axes, and separate
+position and angular errors. The simulation assumes exact state feedback,
+matching inertias and unrestricted torque. It omits sensor noise, friction,
+joint stops and collisions. Its numerical error describes this ideal model.

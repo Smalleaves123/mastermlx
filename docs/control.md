@@ -74,7 +74,7 @@ PD and MPC commands use the virtual second-order acceleration model.
 
 ## Operational-space position control
 
-`OperationalSpaceController` accepts a world-frame XYZ target or the translation
+By default, `OperationalSpaceController` accepts a world-frame XYZ target or the translation
 of a 4×4 pose. The controller leaves orientation free. Both DH and fixed-base
 serial URDF models need link inertias and a positive definite joint mass
 matrix. State can be a `RobotState` or the concatenation of q and qd.
@@ -114,3 +114,42 @@ forward kinematics on the resampled joint path. The returned `position_error`
 contains actual minus target XYZ after each simulation step. For moving
 references with feedforward, call `update` directly as in the
 [circle tracking example](../examples/robotics/operational_space_demo.py).
+
+## Six-axis pose control
+
+Set `task="pose"` to track both the translation and the orientation of a
+rigid 4×4 tool transform. The default `task="position"` leaves orientation
+free. A pose target must have a proper rotation and bottom row [0, 0, 0, 1].
+
+```python
+from mastermlx import OperationalSpaceController, RobotWorkcell
+
+controller = OperationalSpaceController(
+    robot, task="pose", kp=100, kd=20, orientation_scale=0.3, damping=0.001,
+)
+result = RobotWorkcell(robot).simulate_tracking(
+    trajectory, controller=controller, state=initial_state, dt=0.005,
+)
+print(result.position_error[-1], result.orientation_error_rad[-1])
+```
+
+The workcell also accepts `controller="operational_pose"` with its own
+`gains`. For timestamped pose waypoints, translation is linearly interpolated
+and orientation follows quaternion SLERP. To request a rotation longer than
+a half turn, insert intermediate waypoints. At exactly π the rotation axis
+has two equivalent signs.
+
+When calling `update` directly, supply optional world-frame velocity and
+acceleration as six components ordered linear XYZ then angular XYZ. Angular
+rates are in rad/s and angular accelerations in rad/s². These are physical
+angular velocities and accelerations, not derivatives of Euler angles.
+Gains are scalar or six-component. The controller uses the shortest rotation
+vector of the target rotation times the current rotation transpose and
+compensates both linear and angular Jacobian velocity bias.
+
+The positive `orientation_scale` in metres per radian weights angular rows
+of the least-squares problem. Larger values prioritize orientation when
+damping or insufficient degrees of freedom prevent exact tracking.
+Controller status reports pre-command error magnitudes. Workcell results
+report the post-step position difference in metres and rotation angle in
+radians. See the [six-axis URDF example](../examples/robotics/pose_tracking_demo.py).

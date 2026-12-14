@@ -110,3 +110,90 @@ def test_explicit_xyz_pose_interpolation_and_time_validation():
     np.testing.assert_allclose(result.position_error[1], expected, atol=1e-12)
     with pytest.raises(ValueError, match="strictly increasing"):
         cell.simulate_tracking(dict(path, time=[0, 0]), controller="operational_space", dt=.1)
+
+
+@pytest.mark.parametrize("angle, expected", [(np.pi, np.pi), (np.pi + .01, -np.pi + .01), (1e-10, 1e-10)])
+def test_world_rotation_error_at_half_turn_and_small_angles(angle, expected):
+    from mastermlx.robotics import rot_x, rot_z
+    from mastermlx.control.operational import _rotation_error
+
+    current = rot_x(.7)
+    error = _rotation_error(rot_z(angle) @ current, current)
+    np.testing.assert_allclose(error, [0, 0, expected], atol=1e-12)
+
+
+def six_axis_arm():
+    # Independent DH fixture with six revolute joints.
+    dimensions = [(0, .5, .34), (.36, 0, 0), (.28, 0, 0), (0, .5, .1), (0, -.5, .09), (0, 0, .12)]
+    return RobotModel.from_dh(
+        [dict(a=a, alpha=twist*np.pi, d=d, theta=0.) for a, twist, d in dimensions],
+        link_inertias=[LinkInertia(mass=1., inertia=(.02, .02, .02))] * 6,
+    )
+
+
+def test_six_axis_acceleration_tracks_linear_and_angular_terms():
+    from mastermlx.robotics import rot_y
+
+    robot = six_axis_arm()
+    q = np.array([-.3, -.8, .9, -.6, .7, .4])
+    qd = np.array([.8, -.5, .6, -.9, .4, .35])
+    target = robot.fk(q).copy()
+    target[:3, :3] = rot_y(.15) @ target[:3, :3]
+    target[:3, 3] += [.02, -.03, .01]
+    kp = np.arange(6) + 5.
+    kd = np.arange(6) + 1.
+    ctrl = OperationalSpaceController(robot, task="pose", kp=kp, kd=kd, orientation_scale=.4, damping=0)
+    vel = np.linspace(-.1, .2, 6)
+    acc = np.linspace(.1, .6, 6)
+    effort = ctrl.update(target, np.r_[q, qd], .01, velocity=vel, acceleration=acc)
+    qdd = robot.forward_dynamics_batch(q[None], qd[None], effort[None], include_coriolis=True)[0]
+    eps = 1e-5
+    dj = (robot.jacobian(q + eps * qd) - robot.jacobian(q - eps * qd)) / (2 * eps)
+    j = robot.jacobian(q)
+    expected = kp * [.02, -.03, .01, 0, .15, 0] + kd * (vel - j @ qd) + acc
+    np.testing.assert_allclose(j @ qdd + dj @ qd, expected, atol=1e-8)
+    assert ctrl.status().task_rank == 6
+    assert ctrl.status().orientation_error_rad == pytest.approx(.15)
+    assert ctrl.status().position_error_norm == pytest.approx(np.linalg.norm([.02, -.03, .01]))
+    ctrl.reset()
+    assert ctrl.status().orientation_error_rad is None
+
+
+def test_pose_workcell_interpolation_takes_short_arc():
+    from mastermlx.robotics import rot_z
+
+    robot = arm(1)
+    poses = np.tile(np.eye(4), (2, 1, 1))
+    poses[0, :3, :3] = rot_z(np.deg2rad(170))
+    poses[1, :3, :3] = rot_z(np.deg2rad(-170))
+    path = {"time": [0, .2], "position": np.zeros((2, 1)), "poses": poses}
+    report = RobotWorkcell(robot).simulate_tracking(
+        path, controller="operational_pose", gains=(0, 0), dt=.1,
+    )
+    np.testing.assert_allclose(np.degrees(report.orientation_error_rad), [170, 180, 170], atol=1e-6)
+
+
+def test_pose_controller_rejects_invalid_reference_and_feedforward():
+    robot = arm()
+    ctrl = OperationalSpaceController(robot, task="pose")
+    for target in [np.zeros(3), np.diag([1, 1, -1, 1]), np.diag([2, 1, 1, 1]), np.zeros((4, 4))]:
+        with pytest.raises(ValueError, match="reference"):
+            ctrl.update(target, np.zeros(4), .01)
+    with pytest.raises(ValueError, match="acceleration"):
+        ctrl.update(np.eye(4), np.zeros(4), .01, acceleration=np.zeros(3))
+    for options in [{"orientation_scale": 0}, {"task": "invalid"}, {"kp": np.ones(3), "task": "pose"}]:
+        with pytest.raises(ValueError):
+            OperationalSpaceController(robot, **options)
+
+
+def test_pose_mode_converges_under_gravity():
+
+    robot = six_axis_arm()
+    start = np.array([-.35, -.85, 1.25, .3, -.95, -.25])
+    goal = np.array([.35, -1.05, 1.35, -.2, -.65, .85])
+    result = RobotWorkcell(robot).simulate_tracking(
+        np.tile(goal, (150, 1)), controller="operational_pose",
+        gains=(100, 20), state=np.r_[start, np.zeros(6)], dt=.01,
+    )
+    assert np.linalg.norm(result.position_error[-1]) < 1e-4
+    assert result.orientation_error_rad[-1] < 1e-4

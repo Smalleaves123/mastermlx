@@ -1709,21 +1709,19 @@ class RobotWorkcell(BaseExperiment):
                     damping=damping,
                     mpc_kwargs=mpc_options,
                 )
-            elif controller_name in {"computed_torque", "computed-torque", "operational_space"}:
+            elif controller_name in {"computed_torque", "computed-torque", "operational_space", "operational_pose"}:
                 kp, kd = gains
                 output_limits = None
                 if control_limits is not None:
                     limits = _limits(control_limits, self.n_joints, "control_limits")
                     output_limits = (-limits, limits)
-                torque_type = (
-                    OperationalSpaceController if controller_name == "operational_space" else ComputedTorqueController
-                )
-                controller_impl = torque_type(
-                    self.robot,
-                    kp=kp,
-                    kd=kd,
-                    output_limits=output_limits,
-                )
+                if controller_name in {"operational_space", "operational_pose"}:
+                    controller_impl = OperationalSpaceController(
+                        self.robot, kp=kp, kd=kd, output_limits=output_limits,
+                        task="pose" if controller_name == "operational_pose" else "position",
+                    )
+                else:
+                    controller_impl = ComputedTorqueController(self.robot, kp=kp, kd=kd, output_limits=output_limits)
             elif controller_name in {"task_space_pd", "task-space-pd", "cartesian_pd", "task_space_impedance", "impedance"}:
                 from ..control import TaskSpaceImpedanceController, TaskSpacePDController
 
@@ -1739,7 +1737,7 @@ class RobotWorkcell(BaseExperiment):
                 )
                 controller_impl = controller_type(self.robot, kp=kp, kd=kd, output_limits=output_limits)
             else:
-                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'operational_space', 'task_space_pd', 'impedance', or a Controller")
+                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'operational_space', 'operational_pose', 'task_space_pd', 'impedance', or a Controller")
         else:
             controller_impl = controller
             controller_name = str(getattr(controller_impl, "name", type(controller_impl).__name__)).lower()
@@ -1801,13 +1799,11 @@ class RobotWorkcell(BaseExperiment):
                 # The joint reference has already been sampled at simulation times.
                 pose_reference = np.asarray([self.robot.fk(q) for q in reference], dtype=float)
             elif reference_time is not None and reference_time.size > 1:
-                # Select a supplied rigid transform without blending rotations.
-                indices = np.searchsorted(reference_time, simulation_time, side="left")
-                sampled = pose_reference[np.clip(indices, 0, len(reference_time) - 1)]
                 if isinstance(controller_impl, OperationalSpaceController):
-                    for axis in range(3):
-                        sampled[:, axis, 3] = np.interp(simulation_time, reference_time, pose_reference[:, axis, 3])
-                pose_reference = sampled
+                    pose_reference = controller_impl._sample_references(reference_time, pose_reference, simulation_time)
+                else:
+                    indices = np.searchsorted(reference_time, simulation_time, side="left")
+                    pose_reference = pose_reference[np.clip(indices, 0, len(reference_time) - 1)]
         else:
             pose_reference = None
         controller_impl.reset(state=sim.state.copy())
@@ -1896,6 +1892,11 @@ class RobotWorkcell(BaseExperiment):
         })
         if pose_reference is not None:
             result["position_error"] = np.asarray(pose_history)[1:, :3, 3] - pose_reference[:, :3, 3]
+            if isinstance(controller_impl, OperationalSpaceController) and controller_impl.task == "pose":
+                result["orientation_error_rad"] = np.array([
+                    _orientation_error(actual_pose, target_pose)
+                    for actual_pose, target_pose in zip(pose_history[1:], pose_reference)
+                ])
         if estimator is not None:
             result["estimated_states"] = np.asarray(estimated_history)
             result["estimated_covariances"] = covariance_history

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added opt-in six-axis operational-space pose tracking, shortest-arc
+  orientation interpolation, and angular error reporting for workcell simulations.
 - Added Cartesian position tracking with inertia-weighted torque control,
   analytical velocity bias and optional velocity and acceleration feedforward.
   Fixed repeated pose resampling and double PD feedback in the URDF
