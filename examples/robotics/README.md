@@ -44,6 +44,17 @@ times the gravity term is unchanged. Joint rates double, so both the
 quadratic velocity term and the acceleration term quadruple. The model
 assumes rigid links without friction, actuator saturation or external loads.
 
+## Cartesian tracking under gravity
+
+Run `python -m examples.robotics.operational_space_demo` with Matplotlib
+installed. The [demo](operational_space_demo.py) compares identical feedback
+gains with and without reference velocity and acceleration. The two-link
+arm follows a 0.20 m radius circle in four seconds with 5 ms integration
+steps. The output at `examples/outputs/robotics/operational_space.png`
+marks both tip positions halfway through the motion to show timing error.
+The simulation uses exact state feedback and matching rigid-body models.
+No friction, sensor noise or torque saturation is simulated.
+
 ## Intended demos
 
 - forward and inverse kinematics on a small serial arm

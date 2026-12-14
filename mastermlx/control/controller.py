@@ -342,19 +342,18 @@ class ComputedTorqueController(Controller):
             raise ValueError("dt must be positive and finite")
         q, qd = self._state(state)
         target = self._reference(reference)
-        qdd = self.kp * (target - q) - self.kd * qd
         if callable(getattr(self.robot, "computed_torque_control", None)):
             raw = self.robot.computed_torque_control(
                 q,
                 qd,
                 target,
-                desired_accelerations=qdd,
                 kp=self.kp,
                 kd=self.kd,
                 gravity=self.gravity,
                 link_inertias=self.link_inertias,
             )
         else:
+            qdd = self.kp * (target - q) - self.kd * qd
             raw = self.robot.inverse_dynamics_batch(
                 q[None, :],
                 qd[None, :],

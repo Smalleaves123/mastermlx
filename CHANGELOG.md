@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added Cartesian position tracking with inertia-weighted torque control,
+  analytical velocity bias and optional velocity and acceleration feedforward.
+  Fixed repeated pose resampling and double PD feedback in the URDF
+  computed-torque controller.
 - Added recursive NumPy dynamics for fixed-base serial URDF models (RNEA,
   CRBA and ABA). NumPy and C++ now compute velocity bias without perturbing
   joint coordinates, including at exact position limits.

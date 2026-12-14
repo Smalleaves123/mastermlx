@@ -71,3 +71,46 @@ accelerated paths.
 contract. Tracking results include `controller_status`. Computed-torque
 commands are passed through the robot's forward dynamics in the simulator;
 PD and MPC commands use the virtual second-order acceleration model.
+
+## Operational-space position control
+
+`OperationalSpaceController` accepts a world-frame XYZ target or the translation
+of a 4×4 pose. The controller leaves orientation free. Both DH and fixed-base
+serial URDF models need link inertias and a positive definite joint mass
+matrix. State can be a `RobotState` or the concatenation of q and qd.
+
+```python
+from mastermlx.control import OperationalSpaceController
+
+controller = OperationalSpaceController(
+    robot, kp=36, kd=12, damping=1e-4, gravity=(0, 0, -9.81),
+)
+torque = controller.update(
+    target_xyz, state, dt=0.005, velocity=target_velocity, acceleration=target_acceleration,
+)
+print(controller.status())
+```
+
+Velocity in m/s and acceleration in m/s² default to zero. The controller
+adds proportional position and derivative velocity feedback to the desired
+linear acceleration, then subtracts the analytic J̇ q̇ term. It solves the
+remaining acceleration task by SVD in inertia-weighted coordinates. With
+zero damping, this gives the minimum mass-weighted joint acceleration among
+least-squares solutions. The final torque also compensates gravity and
+Coriolis and centrifugal forces. Positive damping attenuates small singular
+directions. Unreachable targets and output clipping can cause tracking error.
+
+Optional `output_limits=(lower, upper)` bounds the final joint command in
+N·m or N. Check `status().saturated`, `status().task_rank` and
+`status().position_error_norm` for clipping, numerical rank and the last
+pre-command position error in metres.
+
+For position-only references, use
+`workcell.simulate_tracking(trajectory, controller="operational_space", gains=(36, 12))`.
+The workcell uses its own gains for string selectors. Pass a configured
+controller instance to customize gravity or damping. Explicit pose translations
+are linearly sampled at simulation times. Without poses the workcell evaluates
+forward kinematics on the resampled joint path. The returned `position_error`
+contains actual minus target XYZ after each simulation step. For moving
+references with feedforward, call `update` directly as in the
+[circle tracking example](../examples/robotics/operational_space_demo.py).

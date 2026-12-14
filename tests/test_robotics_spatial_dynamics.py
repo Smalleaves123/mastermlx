@@ -341,3 +341,16 @@ def test_singular_articulated_inertia_is_rejected(dynamics_backend):
     robot = URDFRobotModel.from_urdf(_dynamic_urdf())
     with pytest.raises(np.linalg.LinAlgError):
         robot.forward_dynamics([0, 0], [0, 0], [1, 0], link_inertias=[{"mass": 1.}] * 2)
+
+
+def test_operational_bias_on_spatial_chain_with_rotating_slider():
+    from mastermlx.control.operational import _linear_bias
+
+    xml = _dynamic_urdf().replace('name="joint2" type="revolute"', 'name="joint2" type="prismatic"')
+    xml = xml.replace('<origin xyz="1 0 0" rpy="0 0 0" />', '<origin xyz="1 0 0" rpy="0 1.1 0" />')
+    robot = URDFRobotModel.from_urdf(xml, base=_rotated_base())
+    q = np.array([.2, .4])
+    qd = np.array([1.1, -.6])
+    eps = 1e-5
+    dj = (robot.jacobian(q + eps * qd) - robot.jacobian(q - eps * qd)) / (2 * eps)
+    np.testing.assert_allclose(_linear_bias(robot.jacobian(q), qd), dj[:3] @ qd, atol=1e-9)

@@ -156,7 +156,7 @@ class RobotWorkcell(BaseExperiment):
 
     def __init__(
         self,
-        robot,
+        robot: RobotModel | URDFRobotModel,
         world=None,
         name=None,
         joint_limits=None,
@@ -1641,6 +1641,8 @@ class RobotWorkcell(BaseExperiment):
             reference_time = np.asarray(trajectory.get("time"), dtype=float)
             if reference_time.shape != (reference.shape[0],):
                 raise ValueError("trajectory time must have one entry per reference position")
+            if not np.all(np.isfinite(reference_time)) or np.any(np.diff(reference_time) <= 0):
+                raise ValueError("trajectory time must be strictly increasing and finite")
             pose_reference = trajectory.get("poses")
             if pose_reference is not None:
                 pose_reference = np.asarray(pose_reference, dtype=float)
@@ -1662,10 +1664,7 @@ class RobotWorkcell(BaseExperiment):
             if reference_time is None or reference_time.size < 2:
                 dt = 0.1
             else:
-                differences = np.diff(reference_time)
-                if np.any(differences <= 0.0):
-                    raise ValueError("trajectory time must be strictly increasing")
-                dt = float(np.min(differences))
+                dt = float(np.min(np.diff(reference_time)))
         dt = float(dt)
         if dt <= 0.0 or not np.isfinite(dt):
             raise ValueError("dt must be positive and finite")
@@ -1680,7 +1679,7 @@ class RobotWorkcell(BaseExperiment):
         else:
             simulation_time = np.arange(reference.shape[0], dtype=float) * dt
 
-        from ..control import ComputedTorqueController, JointMPCController, JointPDController
+        from ..control import ComputedTorqueController, JointMPCController, JointPDController, OperationalSpaceController
         from ..sim.core import SimpleRobotSim
 
         controller_impl: Any
@@ -1710,13 +1709,16 @@ class RobotWorkcell(BaseExperiment):
                     damping=damping,
                     mpc_kwargs=mpc_options,
                 )
-            elif controller_name in {"computed_torque", "computed-torque"}:
+            elif controller_name in {"computed_torque", "computed-torque", "operational_space"}:
                 kp, kd = gains
                 output_limits = None
                 if control_limits is not None:
                     limits = _limits(control_limits, self.n_joints, "control_limits")
                     output_limits = (-limits, limits)
-                controller_impl = ComputedTorqueController(
+                torque_type = (
+                    OperationalSpaceController if controller_name == "operational_space" else ComputedTorqueController
+                )
+                controller_impl = torque_type(
                     self.robot,
                     kp=kp,
                     kd=kd,
@@ -1737,7 +1739,7 @@ class RobotWorkcell(BaseExperiment):
                 )
                 controller_impl = controller_type(self.robot, kp=kp, kd=kd, output_limits=output_limits)
             else:
-                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'task_space_pd', 'impedance', or a Controller")
+                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'operational_space', 'task_space_pd', 'impedance', or a Controller")
         else:
             controller_impl = controller
             controller_name = str(getattr(controller_impl, "name", type(controller_impl).__name__)).lower()
@@ -1790,34 +1792,37 @@ class RobotWorkcell(BaseExperiment):
                 covariance=covariance,
             )
 
-        task_space = "task_space" in controller_name or "cartesian" in controller_name
+        task_space = (
+            getattr(controller_impl, "task_space", False)
+            or "task_space" in controller_name or "cartesian" in controller_name
+        )
         if task_space:
             if pose_reference is None:
+                # The joint reference has already been sampled at simulation times.
                 pose_reference = np.asarray([self.robot.fk(q) for q in reference], dtype=float)
-            if reference_time is not None and pose_reference.shape[0] != reference.shape[0]:
-                raise ValueError("trajectory poses and positions must have matching lengths")
-            if reference_time is not None and reference_time.size > 1:
-                # Keep pose interpolation conservative: choose the nearest
-                # supplied rigid transform rather than linearly blending
-                # rotation matrices into an invalid transform.
+            elif reference_time is not None and reference_time.size > 1:
+                # Select a supplied rigid transform without blending rotations.
                 indices = np.searchsorted(reference_time, simulation_time, side="left")
-                indices = np.clip(indices, 0, len(reference_time) - 1)
-                pose_reference = pose_reference[indices]
-            elif pose_reference.shape[0] != reference.shape[0]:
-                raise ValueError("trajectory poses and positions must have matching lengths")
+                sampled = pose_reference[np.clip(indices, 0, len(reference_time) - 1)]
+                if isinstance(controller_impl, OperationalSpaceController):
+                    for axis in range(3):
+                        sampled[:, axis, 3] = np.interp(simulation_time, reference_time, pose_reference[:, axis, 3])
+                pose_reference = sampled
+        else:
+            pose_reference = None
         controller_impl.reset(state=sim.state.copy())
         state_history = [sim.state.copy()]
         pose_history = [sim.pose()]
         control_history = []
-        estimated_history = [] if estimator is not None else None
-        covariance_history = [] if estimator is not None else None
-        measurement_history = [] if estimator is not None else None
+        estimated_history: list[np.ndarray] = []
+        covariance_history: list[np.ndarray | None] = []
+        measurement_history: list[np.ndarray] = []
         measurement_queue = []
         command_type = str(getattr(controller_impl, "command_type", "acceleration")).lower()
         if command_type not in {"acceleration", "torque"}:
             raise ValueError("controller command_type must be 'acceleration' or 'torque'")
         for index, target in enumerate(reference):
-            control_target = pose_reference[index] if task_space else target
+            control_target = pose_reference[index] if pose_reference is not None else target
             control_state = estimated_snapshot(simulation_time[index])
             action = _joint_vector(
                 controller_impl.update(control_target, control_state, dt),
@@ -1889,7 +1894,9 @@ class RobotWorkcell(BaseExperiment):
             "controller": controller_name,
             "controller_status": controller_status,
         })
-        if estimated_history is not None:
+        if pose_reference is not None:
+            result["position_error"] = np.asarray(pose_history)[1:, :3, 3] - pose_reference[:, :3, 3]
+        if estimator is not None:
             result["estimated_states"] = np.asarray(estimated_history)
             result["estimated_covariances"] = covariance_history
             result["estimator"] = type(estimator).__name__

@@ -62,6 +62,7 @@ _PACKAGE_EXPORTS = {
         "Controller",
         "ControllerStatus",
         "ComputedTorqueController",
+        "OperationalSpaceController",
         "JointMPCController",
         "JointPDController",
         "TaskSpacePDController",
