@@ -431,28 +431,39 @@ class RobotModel:
 
     def differential_ik(
         self, joint_values, task_velocity, *, damping=1e-4, translational=False,
-        velocity_limits=None, return_report=False,
+        velocity_limits=None, return_report=False, posture_gain=0.0,
+        posture_target=None, time_step=None,
     ):
         """Solve for joint rates using a damped SVD or minimum-norm inverse at zero damping.
 
         Request XYZ linear velocity with translational=True, otherwise XYZ
         followed by angular XYZ. Positive scalar or per-joint velocity_limits
         uniformly slow the solution. Set return_report for achieved velocity,
-        residual norm, scaling and singularity diagnostics.
+        residual norm, scaling and singularity diagnostics. A positive
+        posture_gain attracts redundant joints toward posture_target (default
+        joint midpoints) in the null space. With time_step in seconds, limit
+        rates to keep one Euler step within configured joint limits.
         """
         return _differential.differential_ik(
             self.jacobian(joint_values), task_velocity, damping, translational,
             velocity_limits, return_report,
+            joint_values=self.default_joint_values() if joint_values is None else joint_values,
+            joint_limits=self.joint_limits, posture_gain=posture_gain,
+            posture_target=posture_target, time_step=time_step,
         )
 
     def differential_ik_batch(
         self, joint_values, task_velocity, *, damping=1e-4, translational=False,
-        velocity_limits=None, return_report=False,
+        velocity_limits=None, return_report=False, posture_gain=0.0,
+        posture_target=None, time_step=None,
     ):
         """Solve one velocity task per configuration, with independent scaling per row."""
         return _differential.differential_ik(
             self.jacobian_batch(joint_values), task_velocity, damping, translational,
             velocity_limits, return_report,
+            joint_values=self.default_joint_values() if joint_values is None else joint_values,
+            joint_limits=self.joint_limits, posture_gain=posture_gain,
+            posture_target=posture_target, time_step=time_step,
         )
 
     def kinematic_metrics(self, joint_values=None, *, translational=False, threshold=1e-8):

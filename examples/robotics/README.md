@@ -24,6 +24,15 @@ extension, the velocity Jacobian has no outward direction.
 
 See [solver options and report fields](../../docs/robotics_3d.md#differential-inverse-kinematics).
 
+## Redundant posture control
+
+Run `python -m examples.robotics.nullspace_demo` from the repository root
+with Matplotlib installed. The [demo](nullspace_demo.py) holds the tip of
+a three-link arm at a fixed position and moves the joints toward midrange.
+The plot at `examples/outputs/robotics/nullspace.png` shows the nearest
+joint limit and tip error over four seconds. Only tip position is controlled.
+Orientation is free to change. See [task priorities](../../docs/robotics_3d.md#redundant-posture-control).
+
 ## Intended demos
 
 - forward and inverse kinematics on a small serial arm

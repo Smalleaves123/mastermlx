@@ -248,10 +248,56 @@ combining linear and angular components.
 An optional positive scalar or vector of joint speed limits (rad/s for
 revolute joints and m/s for prismatic joints) uniformly scales joint rates
 to preserve the achieved twist direction. The report includes
-`velocity_scale`, `limited`, and the singularity metrics. This instantaneous
-calculation does not check future joint positions, acceleration or collisions.
+`velocity_scale`, `limited`, and the singularity metrics. By default the solver
+only limits rates. Supply `time_step` to enforce one-step position bounds.
 
 For `differential_ik_batch`, pass joint positions of shape (N, joints) and
 velocities of shape (N, 3) or (N, 6). Each row is solved and scaled
 independently with the same limits. See the
 [two-link sweep](../examples/robotics/differential_ik_demo.py).
+
+## Redundant posture control
+
+A redundant arm can change its joint configuration while maintaining the
+requested tip velocity. Use a positive `posture_gain` in inverse seconds
+to bias the posture toward the midpoint of each configured joint range.
+To select another posture, pass a finite `posture_target` of shape (joints,)
+or, for a batch, (N, joints). A model without complete position limits
+requires an explicit target. The default gain of zero disables this feature.
+
+```python
+import numpy as np
+from mastermlx.robotics import DHLink, RobotModel
+
+arm = RobotModel.from_dh(
+    [DHLink(a=1, alpha=0, d=0, theta=0) for _ in range(3)],
+    joint_limits=[[-2, 2]] * 3,
+)
+q = np.array([1.9, -1.2, 0.8])
+dt = 0.005
+report = arm.differential_ik(
+    q, [0, 0, 0], translational=True, posture_gain=1.0,
+    velocity_limits=1.0, time_step=dt, return_report=True,
+)
+q_next = q + dt * report.joint_velocity
+print(report.nullity, report.nullspace_velocity, report.achieved_velocity)
+```
+
+The solver scales the primary velocity first. It then projects the posture
+command onto the numerical null space of the task Jacobian, independently
+of primary damping, and scales this additional motion to fit the remaining
+rate budget. A full-column-rank task has no secondary motion. The report
+fields `velocity_scale` and `limited` refer to the primary motion. With
+posture control enabled, `nullspace_scale` and `nullspace_velocity` describe
+the secondary motion after scaling. `nullity` uses the pseudoinverse cutoff,
+so it may differ from the joint count minus the diagnostic rank near a
+singularity.
+
+Centering is a preference and can bring individual joints closer to a bound.
+With finite joint limits, `time_step` restricts the next explicit Euler step
+to those limits. Recompute at each step using the same time interval.
+This scaling strategy can stop the primary motion at a bound even if another
+joint allocation could achieve it. It does not account for acceleration,
+collisions, dynamics or tracking lag. Finite integration also introduces tip
+drift. The [closed-loop demo](../examples/robotics/nullspace_demo.py) applies
+position feedback to correct that drift.

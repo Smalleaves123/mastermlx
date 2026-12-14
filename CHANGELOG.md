@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added null-space posture targets and optional one-step joint position
+  bounds to single and batched differential IK for DH and URDF models.
 - Fixed zero-damping differential IK on rank-deficient DH and URDF arms.
   Added batched solves, optional joint rate limits and velocity diagnostics,
   and single-configuration kinematic metrics for spatial URDF models.
