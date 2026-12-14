@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from mastermlx import get_backend, set_backend
 from mastermlx.robotics import URDFRobotModel
@@ -257,3 +258,86 @@ def test_spatial_computed_torque_respects_torque_limits():
 
     assert command.shape == (2,)
     assert np.all(np.abs(command) <= 0.5 + 1e-12)
+
+
+@pytest.fixture(params=["numpy", "auto"])
+def dynamics_backend(request):
+    old = get_backend()
+    try:
+        set_backend(request.param)
+        yield
+    finally:
+        set_backend(old)
+
+
+def test_planar_dynamics_closed_form_at_joint_limits(dynamics_backend):
+    robot = URDFRobotModel.from_urdf(_dynamic_urdf())
+    gravity = (0, -9.81, 0)
+    q = np.array([[3.14, -3.14], [-3.14, 3.14], [.2, -1.1]])
+    v = np.array([[.3, -1.2], [-.5, .9], [1.3, .8]])
+    a = np.array([[.1, .4], [-.3, .2], [.8, -.7]])
+    # Independent planar 2R equations for the masses and COMs in _dynamic_urdf.
+    c = .8 * .4 * np.cos(q[:, 1])
+    h = .8 * .4 * np.sin(q[:, 1])
+    distal = .015 + .8 * .4**2
+    mass = np.empty((len(q), 2, 2))
+    mass[:, 0, 0] = .02 + .5**2 + .8 + distal + 2 * c
+    mass[:, 0, 1] = mass[:, 1, 0] = distal + c
+    mass[:, 1, 1] = distal
+    bias = np.column_stack((-h * v[:, 1] * (2 * v[:, 0] + v[:, 1]), h * v[:, 0]**2))
+    tip = .8 * .4 * np.cos(q.sum(axis=1))
+    weight = 9.81 * np.column_stack((1.3 * np.cos(q[:, 0]) + tip, tip))
+    effort = np.einsum("bij,bj->bi", mass, a) + weight
+    np.testing.assert_allclose(robot.mass_matrix_batch(q), mass, atol=1e-12)
+    np.testing.assert_allclose(robot.gravity_forces_batch(q, gravity=gravity), weight, atol=1e-12)
+    np.testing.assert_allclose(robot.coriolis_forces_batch(q, v), bias, atol=1e-11)
+    for include in (False, True):
+        options = dict(gravity=gravity, include_coriolis=include)
+        torque = effort + bias if include else effort
+        np.testing.assert_allclose(robot.inverse_dynamics_batch(q, v, a, **options), torque, atol=1e-11)
+        np.testing.assert_allclose(robot.forward_dynamics_batch(q, v, torque, **options), a, atol=1e-11)
+        for i in range(len(q)):
+            np.testing.assert_allclose(robot.inverse_dynamics(q[i], v[i], a[i], **options), torque[i], atol=1e-11)
+            np.testing.assert_allclose(robot.forward_dynamics(q[i], v[i], torque[i], **options), a[i], atol=1e-11)
+
+
+def test_recursive_dynamics_with_fixed_payload_and_rotated_base(dynamics_backend):
+    # A moving joint upstream of a fixed body exercises force propagation through fixed links.
+    xml = _mixed_dynamic_urdf().replace("</robot>", """
+      <link name="payload">
+        <inertial><origin xyz="0.15 -0.02 0.12" rpy="0.2 0.05 -0.1"/>
+          <mass value="1.3"/>
+          <inertia ixx="0.05" ixy="0.001" ixz="0" iyy="0.04" iyz="0" izz="0.06"/>
+        </inertial>
+      </link>
+      <joint name="adapter" type="fixed">
+        <parent link="tip"/><child link="payload"/>
+        <origin xyz="0.2 0 0" rpy="0.2 -0.3 0.1"/>
+      </joint>
+    </robot>""")
+    robot = URDFRobotModel.from_urdf(xml, base=_rotated_base())
+    q = np.array([.2, -.45])
+    v = np.array([.7, -.8])
+    gravity = np.array([1., -3., -9.])
+    eps = 1e-5
+
+    def potential(values):
+        _, frames = robot.fk(values, return_all=True)
+        return -sum(link.mass * gravity @ (frame[:3, 3] + frame[:3, :3] @ link.center_of_mass)
+                    for frame, link in zip(frames[1:], robot.link_inertias))
+
+    gradient = np.array([(potential(q + d) - potential(q - d)) / (2 * eps) for d in eps * np.eye(2)])
+    np.testing.assert_allclose(robot.gravity_forces(q, gravity=gravity), gradient, atol=1e-9)
+    mass = robot.mass_matrix(q)
+    mass_dot = (robot.mass_matrix(q + eps * v) - robot.mass_matrix(q - eps * v)) / (2 * eps)
+    bias = robot.coriolis_forces(q, v)
+    np.testing.assert_allclose(v @ bias, .5 * v @ mass_dot @ v, atol=1e-9)
+    torque = np.array([2., -1.])
+    expected = np.linalg.solve(mass, torque - gradient - bias)
+    np.testing.assert_allclose(robot.forward_dynamics(q, v, torque, gravity=gravity), expected, atol=1e-8)
+
+
+def test_singular_articulated_inertia_is_rejected(dynamics_backend):
+    robot = URDFRobotModel.from_urdf(_dynamic_urdf())
+    with pytest.raises(np.linalg.LinAlgError):
+        robot.forward_dynamics([0, 0], [0, 0], [1, 0], link_inertias=[{"mass": 1.}] * 2)

@@ -6,6 +6,7 @@ import numpy as np
 
 from ..config import get_backend
 from .dynamics import normalize_link_inertias
+from ._recursive_dynamics import aba, bodies, crba, rnea
 from .urdf_parser import _load_cpp_spatial
 
 
@@ -88,46 +89,6 @@ def _validate_q(robot, joint_values):
     )
 
 
-def _body_jacobians(robot, joint_values, body_index, inertias):
-    q = _validate_q(robot, joint_values)
-    _, frames, origins, axes = robot.chain._forward_with_geometry(
-        q, base=robot.base, tool=None
-    )
-    body_transform = frames[body_index + 1]
-    inertia = inertias[body_index]
-    rotation = body_transform[:3, :3]
-    position = body_transform[:3, 3] + rotation @ np.asarray(inertia.center_of_mass)
-    linear = np.zeros((3, robot.n_joints), dtype=float)
-    angular = np.zeros((3, robot.n_joints), dtype=float)
-    active_indices = [
-        index for index, joint in enumerate(robot.chain.joints)
-        if joint.joint_type != "fixed" and index <= body_index
-    ]
-    for active_index, path_index in enumerate(active_indices):
-        joint = robot.chain.joints[path_index]
-        if joint.joint_type in {"revolute", "continuous"}:
-            linear[:, active_index] = np.cross(
-                axes[active_index], position - origins[active_index]
-            )
-            angular[:, active_index] = axes[active_index]
-        else:
-            linear[:, active_index] = axes[active_index]
-    return linear, angular, rotation
-
-
-def _mass_and_gravity(robot, joint_values, inertias, gravity):
-    matrix = np.zeros((robot.n_joints, robot.n_joints), dtype=float)
-    forces = np.zeros(robot.n_joints, dtype=float)
-    for body_index, inertia in enumerate(inertias):
-        linear, angular, rotation = _body_jacobians(
-            robot, joint_values, body_index, inertias
-        )
-        world_inertia = rotation @ np.asarray(inertia.inertia) @ rotation.T
-        matrix += inertia.mass * linear.T @ linear + angular.T @ world_inertia @ angular
-        forces -= linear.T @ (inertia.mass * gravity)
-    return 0.5 * (matrix + matrix.T), forces
-
-
 def _validate_batch_values(robot, values, name, *, check_limits=True):
     values = np.asarray(values, dtype=float)
     if values.ndim != 2 or values.shape[1] != robot.n_joints or values.shape[0] < 1:
@@ -175,17 +136,12 @@ def spatial_dynamics_batch(
     forces = np.empty((samples, robot.n_joints), dtype=float)
     coriolis = np.zeros_like(forces)
     for index, (configuration, velocity) in enumerate(zip(values, velocities)):
-        matrices[index], forces[index] = _mass_and_gravity(
-            robot, configuration, inertias, gravity
-        )
+        chain = bodies(robot, configuration, inertias)
+        zeros = np.zeros_like(configuration)
+        matrices[index] = crba(chain)
+        forces[index] = rnea(chain, zeros, zeros, robot.base, gravity)
         if compute_coriolis:
-            coriolis[index] = spatial_coriolis_forces(
-                robot,
-                configuration,
-                velocity,
-                link_inertias=inertias,
-                epsilon=epsilon,
-            )
+            coriolis[index] = rnea(chain, velocity, zeros, robot.base, np.zeros(3))
     return matrices, forces, coriolis
 
 
@@ -224,18 +180,12 @@ def spatial_inverse_dynamics_batch(
     )
     if compiled is not None:
         return compiled
-    matrices, forces, coriolis = spatial_dynamics_batch(
-        robot,
-        values,
-        velocities,
-        gravity=gravity,
-        link_inertias=inertias,
-        compute_coriolis=include_coriolis,
-    )
-    result = np.einsum("nij,nj->ni", matrices, accelerations) + forces
-    if include_coriolis:
-        result += coriolis
-    return result
+    if not include_coriolis:
+        velocities = np.zeros_like(velocities)
+    return np.stack([
+        rnea(bodies(robot, q, inertias), qd, qdd, robot.base, gravity)
+        for q, qd, qdd in zip(values, velocities, accelerations)
+    ])
 
 
 def spatial_mass_matrix(robot, joint_values=None, *, link_inertias=None):
@@ -248,7 +198,7 @@ def spatial_mass_matrix(robot, joint_values=None, *, link_inertias=None):
     )
     if compiled is not None:
         return compiled[0][0]
-    return _mass_and_gravity(robot, q, inertias, np.zeros(3))[0]
+    return crba(bodies(robot, q, inertias))
 
 
 def spatial_gravity_forces(
@@ -266,7 +216,8 @@ def spatial_gravity_forces(
     )
     if compiled is not None:
         return compiled[1][0]
-    return _mass_and_gravity(robot, q, inertias, gravity)[1]
+    zeros = np.zeros_like(q)
+    return rnea(bodies(robot, q, inertias), zeros, zeros, robot.base, gravity)
 
 
 def spatial_coriolis_forces(
@@ -277,7 +228,7 @@ def spatial_coriolis_forces(
     link_inertias=None,
     epsilon=1e-6,
 ):
-    """Return Coriolis and centrifugal forces from finite-difference ``M(q)``."""
+    """Return Coriolis and centrifugal forces for the current state."""
 
     q = _validate_q(robot, joint_values)
     qd = np.asarray(joint_velocities, dtype=float).reshape(-1)
@@ -292,23 +243,7 @@ def spatial_coriolis_forces(
     )
     if compiled is not None:
         return compiled[2][0]
-    derivatives = np.empty((robot.n_joints, robot.n_joints, robot.n_joints), dtype=float)
-    for coordinate in range(robot.n_joints):
-        delta = np.zeros(robot.n_joints, dtype=float)
-        delta[coordinate] = epsilon
-        plus = _mass_and_gravity(robot, q + delta, inertias, np.zeros(3))[0]
-        minus = _mass_and_gravity(robot, q - delta, inertias, np.zeros(3))[0]
-        derivatives[:, :, coordinate] = (plus - minus) / (2.0 * epsilon)
-    result = np.zeros(robot.n_joints, dtype=float)
-    for row in range(robot.n_joints):
-        for first in range(robot.n_joints):
-            for second in range(robot.n_joints):
-                result[row] += 0.5 * (
-                    derivatives[row, first, second]
-                    + derivatives[row, second, first]
-                    - derivatives[first, second, row]
-                ) * qd[first] * qd[second]
-    return result
+    return rnea(bodies(robot, q, inertias), qd, np.zeros_like(q), robot.base, np.zeros(3))
 
 
 def spatial_inverse_dynamics(
@@ -353,13 +288,7 @@ def spatial_inverse_dynamics(
         if include_coriolis:
             result += coriolis
         return result
-    matrix, gravity_term = _mass_and_gravity(robot, q, inertias, gravity)
-    result = matrix @ qdd + gravity_term
-    if include_coriolis:
-        result += spatial_coriolis_forces(
-            robot, q, qd, link_inertias=inertias
-        )
-    return result
+    return rnea(bodies(robot, q, inertias), qd if include_coriolis else np.zeros_like(q), qdd, robot.base, gravity)
 
 
 def spatial_forward_dynamics(
@@ -394,11 +323,40 @@ def spatial_forward_dynamics(
         if include_coriolis:
             rhs -= coriolis
         return np.linalg.solve(matrix, rhs)
-    matrix, gravity_term = _mass_and_gravity(robot, q, inertias, gravity)
-    rhs = torques - gravity_term
-    if include_coriolis:
-        rhs -= spatial_coriolis_forces(robot, q, qd, link_inertias=inertias)
-    return np.linalg.solve(matrix, rhs)
+    return aba(bodies(robot, q, inertias), qd if include_coriolis else np.zeros_like(q), torques, robot.base, gravity)
+
+
+def spatial_forward_dynamics_batch(
+    robot, joint_values, joint_velocities, joint_torques, *,
+    gravity=(0.0, 0.0, -9.81), link_inertias=None, include_coriolis=True,
+):
+    """Solve batched URDF dynamics using compiled terms or independent ABA passes."""
+    values = _validate_batch_values(robot, joint_values, "joint_values")
+    velocities = _validate_batch_values(robot, joint_velocities, "joint_velocities", check_limits=False)
+    torques = np.asarray(joint_torques, dtype=float)
+    if velocities.shape != values.shape:
+        raise ValueError("joint_velocities must have the same shape as joint_values")
+    if torques.shape != values.shape or not np.all(np.isfinite(torques)):
+        raise ValueError("joint_torques must match joint_values and be finite")
+    gravity = np.asarray(gravity, dtype=float).reshape(-1)
+    if gravity.shape != (3,) or not np.all(np.isfinite(gravity)):
+        raise ValueError("gravity must be a finite 3-vector")
+    inertias = _inputs(robot, link_inertias)
+    compiled = _compiled_batch(robot, inertias, values, velocities, gravity, 1e-6, include_coriolis)
+    if compiled is not None:
+        matrices, forces, coriolis = compiled
+        rhs = torques - forces
+        if include_coriolis:
+            rhs -= coriolis
+        if robot.n_joints == 0:
+            return np.zeros_like(rhs)
+        return np.linalg.solve(matrices, rhs[..., None])[..., 0]
+    if not include_coriolis:
+        velocities = np.zeros_like(velocities)
+    return np.stack([
+        aba(bodies(robot, q, inertias), qd, tau, robot.base, gravity)
+        for q, qd, tau in zip(values, velocities, torques)
+    ])
 
 
 def spatial_computed_torque(
@@ -449,6 +407,7 @@ __all__ = [
     "spatial_coriolis_forces",
     "spatial_dynamics_batch",
     "spatial_forward_dynamics",
+    "spatial_forward_dynamics_batch",
     "spatial_gravity_forces",
     "spatial_inverse_dynamics",
     "spatial_inverse_dynamics_batch",

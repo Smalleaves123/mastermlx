@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added recursive NumPy dynamics for fixed-base serial URDF models (RNEA,
+  CRBA and ABA). NumPy and C++ now compute velocity bias without perturbing
+  joint coordinates, including at exact position limits.
 - Added null-space posture targets and optional one-step joint position
   bounds to single and batched differential IK for DH and URDF models.
 - Fixed zero-damping differential IK on rank-deficient DH and URDF arms.

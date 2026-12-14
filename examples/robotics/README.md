@@ -33,6 +33,17 @@ The plot at `examples/outputs/robotics/nullspace.png` shows the nearest
 joint limit and tip error over four seconds. Only tip position is controlled.
 Orientation is free to change. See [task priorities](../../docs/robotics_3d.md#redundant-posture-control).
 
+## Inverse and forward dynamics
+
+Run `python -m examples.robotics.recursive_dynamics_demo` with Matplotlib
+installed. The [example](recursive_dynamics_demo.py) moves a two-link
+URDF arm along the same quintic joint path in two seconds and one second.
+It recovers the commanded accelerations from the torques and saves
+`examples/outputs/robotics/recursive_dynamics.png`. At equal fractional
+times the gravity term is unchanged. Joint rates double, so both the
+quadratic velocity term and the acceleration term quadruple. The model
+assumes rigid links without friction, actuator saturation or external loads.
+
 ## Intended demos
 
 - forward and inverse kinematics on a small serial arm

@@ -836,6 +836,8 @@ static py::tuple spatial_dynamics_batch_urdf(
     const auto* q_data = static_cast<const double*>(q.ptr);
     const auto* qd_data = static_cast<const double*>(qd.ptr);
     const auto* gravity_data = static_cast<const double*>(gravity.ptr);
+    const double zero_gravity[3] = {};
+    const std::vector<double> zero_acceleration(static_cast<std::size_t>(active_count), 0.0);
     {
         py::gil_scoped_release release;
         parallel_rows(samples, joints * std::max<py::ssize_t>(active_count, 1), [&](py::ssize_t begin, py::ssize_t end) {
@@ -851,46 +853,13 @@ static py::tuple spatial_dynamics_batch_urdf(
                 if (!compute_coriolis || active_count == 0) {
                     continue;
                 }
-                std::vector<double> derivatives(static_cast<std::size_t>(active_count * active_count * active_count));
-                std::vector<double> plus(static_cast<std::size_t>(active_count * active_count));
-                std::vector<double> minus(static_cast<std::size_t>(active_count * active_count));
-                std::vector<double> q_plus(static_cast<std::size_t>(active_count));
-                std::vector<double> q_minus(static_cast<std::size_t>(active_count));
-                const double* values = q_data + sample * active_count;
-                for (py::ssize_t coordinate = 0; coordinate < active_count; ++coordinate) {
-                    std::copy(values, values + active_count, q_plus.begin());
-                    std::copy(values, values + active_count, q_minus.begin());
-                    q_plus[coordinate] += epsilon;
-                    q_minus[coordinate] -= epsilon;
-                    mass_gravity_single(
-                        origin_xyz_data, origin_rpy_data, axis_data, joint_type_data,
-                        masses_data, center_of_mass_data, inertias_data, q_plus.data(),
-                        joints, active_count, base_transform, nullptr, plus.data(), nullptr);
-                    mass_gravity_single(
-                        origin_xyz_data, origin_rpy_data, axis_data, joint_type_data,
-                        masses_data, center_of_mass_data, inertias_data, q_minus.data(),
-                        joints, active_count, base_transform, nullptr, minus.data(), nullptr);
-                    for (py::ssize_t row = 0; row < active_count; ++row) {
-                        for (py::ssize_t column = 0; column < active_count; ++column) {
-                            derivatives[coordinate * active_count * active_count + row * active_count + column] =
-                                (plus[row * active_count + column] - minus[row * active_count + column])
-                                / (2.0 * epsilon);
-                        }
-                    }
-                }
-                const double* velocities = qd_data + sample * active_count;
-                for (py::ssize_t row = 0; row < active_count; ++row) {
-                    for (py::ssize_t first = 0; first < active_count; ++first) {
-                        for (py::ssize_t second = 0; second < active_count; ++second) {
-                            const double first_term = derivatives[second * active_count * active_count + row * active_count + first];
-                            const double second_term = derivatives[first * active_count * active_count + row * active_count + second];
-                            const double third_term = derivatives[row * active_count * active_count + first * active_count + second];
-                            coriolis_data[sample * active_count + row] += 0.5
-                                * (first_term + second_term - third_term)
-                                * velocities[first] * velocities[second];
-                        }
-                    }
-                }
+                // RNEA(q, qd, 0, gravity=0) gives the velocity bias directly.
+                inverse_dynamics_single_urdf(
+                    origin_xyz_data, origin_rpy_data, axis_data, joint_type_data,
+                    masses_data, center_of_mass_data, inertias_data,
+                    q_data + sample * active_count, qd_data + sample * active_count,
+                    zero_acceleration.data(), joints, active_count, base_transform,
+                    zero_gravity, coriolis_data + sample * active_count);
             }
         });
     }

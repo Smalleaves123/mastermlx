@@ -131,6 +131,30 @@ acceleration = robot.forward_dynamics(q, qd, torque)
 command = robot.computed_torque_control(q, qd, q_target, torque_limits=limits)
 ```
 
+For fixed-base serial URDF chains, the NumPy backend builds spatial
+inertias in each child link frame, including fixed links. Revolute and
+continuous joints contribute torques in N·m and prismatic joints contribute
+forces in N. Supply gravity in world coordinates. The dynamics use the
+inertial properties of the links. A tool transform alone adds no mass.
+
+| Method | NumPy algorithm | Cost for n links |
+| --- | --- | --- |
+| `inverse_dynamics` | Recursive Newton–Euler (RNEA) | O(n) |
+| `mass_matrix` | Composite rigid body (CRBA) | O(n²) |
+| `forward_dynamics` | Articulated body (ABA) | O(n) |
+
+Both single and batched forward dynamics use ABA on NumPy. An articulated
+joint with a non-positive effective inertia raises `numpy.linalg.LinAlgError`.
+The compiled backend retains its mass matrix and dense forward solve.
+Both backends evaluate Coriolis and centrifugal terms with zero gravity and
+zero acceleration in RNEA. No position perturbations are needed, even at
+a joint limit. The existing `epsilon` argument is still checked for a
+positive finite value for API compatibility. It no longer sets a difference
+step. Rebuild any older local extension to pick up the C++ change.
+
+See the [two-link torque comparison](../examples/robotics/recursive_dynamics_demo.py)
+for inverse dynamics and acceleration recovery at two motion durations.
+
 Path optimization can also return a directly sampled, limit-aware trajectory:
 
 ```python

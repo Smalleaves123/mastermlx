@@ -28,6 +28,7 @@ from .spatial_dynamics import (
     spatial_coriolis_forces,
     spatial_dynamics_batch,
     spatial_forward_dynamics,
+    spatial_forward_dynamics_batch,
     spatial_gravity_forces,
     spatial_inverse_dynamics,
     spatial_inverse_dynamics_batch,
@@ -838,25 +839,12 @@ class URDFRobotModel:
     ):
         """Return spatial accelerations for a batch of applied torques."""
 
-        values = np.asarray(joint_values, dtype=float)
-        velocities = np.asarray(joint_velocities, dtype=float)
-        torques = np.asarray(joint_torques, dtype=float)
-        if torques.shape != values.shape or not np.all(np.isfinite(torques)):
-            raise ValueError("joint_torques must match joint_values and be finite")
-        matrices, forces, coriolis = spatial_dynamics_batch(
-            self,
-            values,
-            velocities,
+        return spatial_forward_dynamics_batch(
+            self, joint_values, joint_velocities, joint_torques,
             gravity=gravity,
             link_inertias=self.link_inertias if link_inertias is None else link_inertias,
-            compute_coriolis=include_coriolis,
+            include_coriolis=include_coriolis,
         )
-        rhs = torques - forces
-        if include_coriolis:
-            rhs -= coriolis
-        if matrices.shape[1] == 0:
-            return np.zeros_like(rhs)
-        return np.linalg.solve(matrices, rhs[..., None])[..., 0]
 
     def computed_torque_control(
         self,
