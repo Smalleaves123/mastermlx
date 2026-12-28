@@ -211,8 +211,9 @@ class HybridForcePositionController(Controller):
         if (not np.isfinite([self.desired_force, self.force_gain, self.damping]).all()
                 or self.desired_force < 0 or self.force_gain < 0 or self.damping < 0):
             raise ValueError("force and damping options must be finite and non-negative")
+        self.output_limits = _output_limits(output_limits, robot.n_joints)
         self._position = OperationalSpaceController(
-            robot, kp=kp, kd=kd, damping=damping, gravity=gravity, output_limits=output_limits,
+            robot, kp=kp, kd=kd, damping=damping, gravity=gravity,
         )
         self.gravity = self._position.gravity.copy()
         super().__init__(robot.n_joints)
@@ -262,7 +263,15 @@ class HybridForcePositionController(Controller):
         self.force_offset_ = 0.
         self.position_error_ = float(np.linalg.norm(target - current))
         output = self._position.update(target, np.r_[q, qd], dt)
+        raw = output.copy()
         if contact_active:
-            output = output - self.robot.jacobian(q)[:3].T @ self.normal * self.force_command_
+            raw -= self.robot.jacobian(q)[:3].T @ self.normal * self.force_command_
+        output = raw.copy()
+        if self.output_limits is not None:
+            lower, upper = self.output_limits
+            if lower is not None:
+                output = np.maximum(output, lower)
+            if upper is not None:
+                output = np.minimum(output, upper)
         self.task_rank_ = self._position.task_rank_
-        return self._record(output, saturated=self._position.saturated_)
+        return self._record(output, saturated=not np.array_equal(output, raw))
