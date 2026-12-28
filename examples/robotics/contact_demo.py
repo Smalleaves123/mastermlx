@@ -1,10 +1,16 @@
-"""Press and release a compliant surface with and without Cartesian admittance."""
+"""Compare position, admittance and hybrid force/position surface contact."""
 
 from pathlib import Path
 
 import numpy as np
 
-from mastermlx import CartesianAdmittance, OperationalSpaceController, RobotWorkcell, URDFRobotModel
+from mastermlx import (
+    CartesianAdmittance,
+    HybridForcePositionController,
+    OperationalSpaceController,
+    RobotWorkcell,
+    URDFRobotModel,
+)
 from mastermlx.sim import PlaneContact
 
 if __package__:
@@ -29,12 +35,21 @@ def simulate(dt=.0025):
     shoulder = np.arctan2(height, x) - np.arctan2(.8 * np.sin(elbow), 1 + .8 * np.cos(elbow))
     reference = np.column_stack([shoulder, elbow])
     runs = {}
-    for label, admittance in [
-        ("Fixed reference", None),
-        ("Admittance", CartesianAdmittance(mass=1.5, damping=45, stiffness=250, max_offset=[0, .04, 0])),
-    ]:
+    modes = [
+        ("Fixed reference", ctrl, None),
+        ("Admittance", ctrl, CartesianAdmittance(mass=1.5, damping=45, stiffness=250, max_offset=[0, .04, 0])),
+        (
+            "Hybrid force",
+            HybridForcePositionController(
+                robot, plane.normal, desired_force=5., kp=120, kd=25,
+                gravity=(0, -9.81, 0), force_gain=.1,
+            ),
+            None,
+        ),
+    ]
+    for label, controller, admittance in modes:
         result = cell.simulate_tracking(
-            reference, controller=ctrl, contact=plane, admittance=admittance,
+            reference, controller=controller, contact=plane, admittance=admittance,
             dt=dt, state=np.r_[reference[0], 0., 0.],
         )
         hold = (times >= 2) & (times < 3)
@@ -61,10 +76,10 @@ def plot(times, height, runs):
         ax.grid(axis="y", color="#d9e4eb")
         ax.axvspan(1, 3, color="#e6edf3", zorder=0)
         ax.set_title(title, loc="left", weight="bold", color=ink, fontsize=11, pad=9)
-    axes[0].set_ylim(-.4, 11)
+    axes[0].set_ylim(-.4, 13)
     axes[0].text(2, 6.6, "Hold", ha="center", color=gray)
     axes[1].plot(times, 1000 * height, color=gray, ls="--", label="Nominal target")
-    for (name, run), color in zip(runs.items(), [orange, teal]):
+    for (name, run), color in zip(runs.items(), [orange, teal, "#5669a5"]):
         axes[0].plot(times, run.normal_force, color=color, lw=2.5, label=name)
         axes[1].plot(times, 1000 * np.asarray(run.poses)[:-1, 1, 3], color=color, lw=2)
         load = run.normal_force[(times >= 2) & (times < 3)].mean()

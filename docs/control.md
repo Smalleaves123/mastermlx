@@ -196,6 +196,34 @@ A positive stiffness and damping allow an offset to decay after unloading.
 The workcell resets the response at the start of each run. Standalone callers
 can use `response.update(force, dt)` and `response.reset()`.
 
+For a prescribed normal load, use the hybrid force/position controller:
+
+```python
+from mastermlx import HybridForcePositionController
+
+controller = HybridForcePositionController(
+    robot, surface.normal, desired_force=5.0,
+    kp=120, kd=25, force_gain=0.1,
+    gravity=(0, -9.81, 0),
+)
+run = RobotWorkcell(robot).simulate_tracking(
+    trajectory, controller=controller, state=initial_state, dt=0.0025,
+    contact=surface,
+)
+```
+
+The normal points toward free space and `desired_force` is a nonnegative
+compressive load in newtons. The controller tracks the full Cartesian target
+until contact, then tracks its tangential coordinates and applies a normal
+wrench with proportional force correction. It removes that wrench after
+contact ends. `force_gain` is a nonnegative dimensionless correction gain;
+start small and tune it with the contact stiffness and integration step. The
+controller requires a torque-controlled `PlaneContact` workcell. `kp`, `kd`,
+`gravity` and `output_limits` follow `OperationalSpaceController`; `surface`
+geometry is taken from the `contact` argument on each run. The shorthand
+`controller="hybrid_force_position"` is also available; pass its target load
+as `desired_force` to `simulate_tracking` (default `5.0` N).
+
 | Trace | Meaning |
 | --- | --- |
 | `contact_force`, `normal_force` | Pre-step XYZ force on the tool and scalar normal load in N |
@@ -203,9 +231,10 @@ can use `response.update(force, dt)` and `response.reset()`.
 | `controls`, `contact_torque` | Separate actuator and environment efforts in N·m or N |
 | `admittance_offset`, `offset_limited` | Applied XYZ target shift in m and per-axis clipping flags |
 | `position_error`, `compliant_position_error` | Post-step actual position minus nominal and shifted targets, respectively |
+| `force_error`, `force_command` | Desired minus measured normal load in N and applied normal wrench magnitude in N for hybrid force/position control |
 
 Contact is sampled from the simulated state. The workcell advances the
 physical joints with semi-implicit Euler. Very stiff contacts can destabilize
 this discrete loop. Reduce the integration step and check convergence when
-changing inertias, contact parameters or controller gains. The example does
-not regulate to a prescribed contact force.
+changing inertias, contact parameters or controller gains. The example compares
+fixed position, Cartesian admittance and prescribed-force tracking.

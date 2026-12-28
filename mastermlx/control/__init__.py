@@ -11,7 +11,7 @@ from .controller import (
     TaskSpacePDController,
     TaskSpaceImpedanceController,
 )
-from .operational import OperationalSpaceController
+from .operational import HybridForcePositionController, OperationalSpaceController
 from .lqr import DiscreteLQR, finite_horizon_lqr, solve_discrete_are
 from .mpc import LinearMPC, control_backend_report, iLQR, rollout_dynamics, rollout_linear_dynamics
 from .safety import SafetyMonitor, SafetyReport
@@ -23,6 +23,7 @@ __all__ = [
     "ControllerStatus",
     "ComputedTorqueController",
     "OperationalSpaceController",
+    "HybridForcePositionController",
     "JointMPCController",
     "JointPDController",
     "TaskSpacePDController",

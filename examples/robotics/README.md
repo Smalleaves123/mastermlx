@@ -124,11 +124,11 @@ joint stops and collisions. Its numerical error describes this ideal model.
 ## Compliant surface contact
 
 Run `python -m examples.robotics.contact_demo` with Matplotlib installed.
-The [example](contact_demo.py) uses the same two-link arm, position gains
-and nominal approach for both trials. A horizontal surface at Y = 0
-opposes the downward motion. The compliant trial lets the target move up
-by at most 40 mm in response to the measured load. The simulation averages
-the normal force from 2 to 3 seconds, during the second half of the hold.
-Inspect `examples/outputs/robotics/contact.png` for both the force reduction
-and the resulting change in tip height. See the
+The [example](contact_demo.py) uses the same two-link arm and nominal approach
+to compare fixed position tracking, Cartesian admittance and hybrid
+force/position control against a horizontal surface at Y = 0. Admittance
+lets the target move up by at most 40 mm in response to load; the hybrid
+controller tracks tangent position and holds a 5 N normal load after contact.
+The reported steady force is averaged from 2 to 3 seconds. Inspect
+`examples/outputs/robotics/contact.png` for the force and tool-height traces. See the
 [model assumptions](../../docs/control.md#contact-and-cartesian-admittance).

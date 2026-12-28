@@ -180,3 +180,89 @@ class OperationalSpaceController(Controller):
             self.orientation_error_ = float(np.linalg.norm(error[3:]))
         self.task_rank_ = int(active.sum())
         return self._record(output, saturated=not np.array_equal(output, raw))
+
+
+class HybridForcePositionController(Controller):
+    """Track tool position tangent to a plane while regulating normal contact force.
+
+    The plane normal points toward free space. Positive target force is a
+    compressive load in newtons. Position feedback controls the tangent plane
+    during contact; force feedback adjusts the inward normal wrench.
+    """
+
+    name = "hybrid_force_position"
+    command_type = "torque"
+    task_space = True
+
+    def __init__(
+        self, robot, normal, desired_force=5., kp=100., kd=20., *,
+        force_gain=.5,
+        damping=1e-4, gravity=(0., 0., -9.81), output_limits=None,
+    ):
+        self.robot = robot
+        axis = _task_vector(normal, 3, "normal")
+        norm = np.linalg.norm(axis)
+        if norm == 0:
+            raise ValueError("normal must be nonzero")
+        self.normal = axis / norm
+        self.desired_force = float(desired_force)
+        self.force_gain = float(force_gain)
+        self.damping = float(damping)
+        if (not np.isfinite([self.desired_force, self.force_gain, self.damping]).all()
+                or self.desired_force < 0 or self.force_gain < 0 or self.damping < 0):
+            raise ValueError("force and damping options must be finite and non-negative")
+        self._position = OperationalSpaceController(
+            robot, kp=kp, kd=kd, damping=damping, gravity=gravity, output_limits=output_limits,
+        )
+        self.gravity = self._position.gravity.copy()
+        super().__init__(robot.n_joints)
+        self.position_error_ = self.force_error_ = None
+        self.force_command_ = None
+        self.task_rank_ = None
+        self.force_offset_ = None
+
+    def reset(self, state=None):
+        super().reset(state)
+        self._position.reset(state)
+        self.position_error_ = self.force_error_ = None
+        self.force_command_ = None
+        self.task_rank_ = None
+        self.force_offset_ = None
+
+    def status(self):
+        status = super().status()
+        status.update(position_error_norm=self.position_error_, force_error=self.force_error_,
+                      desired_force=self.desired_force, task_rank=self.task_rank_,
+                      force_offset=self.force_offset_, force_command=self.force_command_)
+        return status
+
+    def update(self, reference, state, dt, *, normal_force=None):
+        dt = float(dt)
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be positive and finite")
+        if normal_force is None or not np.isfinite(normal_force) or normal_force < 0:
+            raise ValueError("normal_force must be finite and non-negative")
+        q, qd = self._state(state)
+        target = np.asarray(reference, dtype=float)
+        if target.shape == (4, 4):
+            target = target[:3, 3]
+        target = _task_vector(target, 3, "reference")
+        current = self.robot.fk(q)[:3, 3]
+        self.force_error_ = float(self.desired_force - normal_force)
+        # Approach and retreat with Cartesian position control. Once contact is
+        # present, constrain position feedback to the tangent plane and use a
+        # normal wrench to regulate load. Applying the force command in free
+        # space would accelerate the tool into the plane before first contact.
+        contact_active = normal_force > 0.0
+        if contact_active:
+            target = target - self.normal * (self.normal @ (target - current))
+            self.force_command_ = max(0., self.desired_force + self.force_gain * self.force_error_)
+        else:
+            self.force_command_ = 0.
+        self.force_offset_ = 0.
+        self.position_error_ = float(np.linalg.norm(target - current))
+        output = self._position.update(target, np.r_[q, qd], dt)
+        if contact_active:
+            output = output - self.robot.jacobian(q)[:3].T @ self.normal * self.force_command_
+        self.task_rank_ = self._position.task_rank_
+        return self._record(output, saturated=self._position.saturated_)

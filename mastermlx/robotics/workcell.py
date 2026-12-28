@@ -1625,6 +1625,7 @@ class RobotWorkcell(BaseExperiment):
         control_limits=None,
         contact=None,
         admittance=None,
+        desired_force=5.0,
         estimator=None,
         measurement_noise=0.0,
         measurement_delay=0,
@@ -1683,7 +1684,8 @@ class RobotWorkcell(BaseExperiment):
         else:
             simulation_time = np.arange(reference.shape[0], dtype=float) * dt
 
-        from ..control import ComputedTorqueController, JointMPCController, JointPDController, OperationalSpaceController
+        from ..control import (ComputedTorqueController, HybridForcePositionController,
+                               JointMPCController, JointPDController, OperationalSpaceController)
         from ..sim.core import SimpleRobotSim
 
         controller_impl: Any
@@ -1713,13 +1715,20 @@ class RobotWorkcell(BaseExperiment):
                     damping=damping,
                     mpc_kwargs=mpc_options,
                 )
-            elif controller_name in {"computed_torque", "computed-torque", "operational_space", "operational_pose"}:
+            elif controller_name in {"computed_torque", "computed-torque", "operational_space", "operational_pose", "hybrid_force_position"}:
                 kp, kd = gains
                 output_limits = None
                 if control_limits is not None:
                     limits = _limits(control_limits, self.n_joints, "control_limits")
                     output_limits = (-limits, limits)
-                if controller_name in {"operational_space", "operational_pose"}:
+                if controller_name == "hybrid_force_position":
+                    if contact is None:
+                        raise ValueError("hybrid_force_position requires a PlaneContact")
+                    controller_impl = HybridForcePositionController(
+                        self.robot, contact.normal, desired_force=desired_force, kp=kp, kd=kd,
+                        gravity=(0., 0., -9.81), output_limits=output_limits,
+                    )
+                elif controller_name in {"operational_space", "operational_pose"}:
                     controller_impl = OperationalSpaceController(
                         self.robot, kp=kp, kd=kd, output_limits=output_limits,
                         task="pose" if controller_name == "operational_pose" else "position",
@@ -1741,7 +1750,7 @@ class RobotWorkcell(BaseExperiment):
                 )
                 controller_impl = controller_type(self.robot, kp=kp, kd=kd, output_limits=output_limits)
             else:
-                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'operational_space', 'operational_pose', 'task_space_pd', 'impedance', or a Controller")
+                raise ValueError("controller must be 'pd', 'mpc', 'computed_torque', 'operational_space', 'operational_pose', 'hybrid_force_position', 'task_space_pd', 'impedance', or a Controller")
         else:
             controller_impl = controller
             controller_name = str(getattr(controller_impl, "name", type(controller_impl).__name__)).lower()
@@ -1814,6 +1823,7 @@ class RobotWorkcell(BaseExperiment):
         state_history = [sim.state.copy()]
         pose_history = [sim.pose()]
         control_history = []
+        force_command_history = []
         estimated_history: list[np.ndarray] = []
         covariance_history: list[np.ndarray | None] = []
         measurement_history: list[np.ndarray] = []
@@ -1856,15 +1866,25 @@ class RobotWorkcell(BaseExperiment):
                     control_target = control_target.copy()
                     control_target[:3, 3] += response.offset
             control_state = estimated_snapshot(simulation_time[index])
+            if isinstance(controller_impl, HybridForcePositionController):
+                action_value = controller_impl.update(
+                    control_target, control_state, dt, normal_force=normal_force[index],
+                )
+                force_command_history.append(controller_impl.force_command_)
+            else:
+                action_value = controller_impl.update(control_target, control_state, dt)
             action = _joint_vector(
-                controller_impl.update(control_target, control_state, dt),
+                action_value,
                 self.n_joints,
                 "controller output",
             )
             control_history.append(action)
             if command_type == "torque":
                 # The environment acts after actuator saturation.
-                effort = action if contact is None else action + contact_torque[index]
+                if contact is None:
+                    effort = action
+                else:
+                    effort = action + contact_torque[index]
                 gravity = getattr(controller_impl, "gravity", (0.0, 0.0, -9.81))
                 if callable(getattr(robot, "forward_dynamics_batch", None)):
                     acceleration = robot.forward_dynamics_batch(
@@ -1938,6 +1958,9 @@ class RobotWorkcell(BaseExperiment):
         if contact is not None:
             result.update(contact_force=contact_force, normal_force=normal_force,
                           penetration=penetration, contact_torque=contact_torque)
+        if isinstance(controller_impl, HybridForcePositionController):
+            result["force_error"] = controller_impl.desired_force - normal_force
+            result["force_command"] = np.asarray(force_command_history)
         if admittance is not None:
             result.update(admittance_offset=offsets, offset_limited=offset_limited,
                           compliant_position_error=result["position_error"] - offsets)
